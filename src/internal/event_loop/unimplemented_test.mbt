@@ -13,11 +13,10 @@
 // limitations under the License.
 
 ///|
-#cfg(not(target="native"))
+#cfg(not(any(target="native", target="wasm")))
 let _ignore_unused_import : Unit = {
-  ignore(@io.pipe)
   ignore(@async.sleep)
-  ignore(@pipe.unimplemented)
   ignore(@fs.unimplemented)
   ignore(@utf8.encode(""))
+  ignore(@io.Encoding::UTF8)
 }

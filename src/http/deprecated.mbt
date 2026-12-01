@@ -36,7 +36,7 @@ fn Protocol::write_show(self : Protocol, logger : &Logger) -> Unit {
 }
 
 ///|
-fn write_headers_show(headers : Map[String, String], logger : &Logger) -> Unit {
+fn write_headers_show(headers : Headers, logger : &Logger) -> Unit {
   logger <+ "{"
   let mut first = true
   for key, value in headers {
@@ -45,7 +45,7 @@ fn write_headers_show(headers : Map[String, String], logger : &Logger) -> Unit {
     } else {
       logger <+ ", "
     }
-    logger <+ "\{key.escape()}: \{value.escape()}"
+    logger <+ "\{key.0.escape()}: \{value.escape()}"
   }
   logger <+ "}"
 }
@@ -71,58 +71,83 @@ fn Response::write_show(self : Response, logger : &Logger) -> Unit {
 pub impl Show for RequestMethod
 
 ///|
-pub impl Show for RequestMethod with output(self, logger) {
+pub impl Show for RequestMethod with fn output(self, logger) {
   self.write_show(logger)
 }
+
+///|
+#deprecated("`Show` implementation for this type is deprecated, use `Debug` related API, or use `@debug.to_string` instead.")
+#doc(hidden)
+pub extend RequestMethod with Show::{to_string}
 
 ///|
 #deprecated("`Show` implementation for this type is deprecated, use `Debug` related API, or use `@debug.to_string` instead.")
 pub impl Show for Request
 
 ///|
-pub impl Show for Request with output(self, logger) {
+pub impl Show for Request with fn output(self, logger) {
   self.write_show(logger)
 }
+
+///|
+#deprecated("`Show` implementation for this type is deprecated, use `Debug` related API, or use `@debug.to_string` instead.")
+#doc(hidden)
+pub extend Request with Show::{to_string}
 
 ///|
 #deprecated("`Show` implementation for this type is deprecated, use `Debug` related API, or use `@debug.to_string` instead.")
 pub impl Show for Response
 
 ///|
-pub impl Show for Response with output(self, logger) {
+pub impl Show for Response with fn output(self, logger) {
   self.write_show(logger)
 }
+
+///|
+#deprecated("`Show` implementation for this type is deprecated, use `Debug` related API, or use `@debug.to_string` instead.")
+#doc(hidden)
+pub extend Response with Show::{to_string}
 
 ///|
 #deprecated("`Show` implementation for this type is deprecated, use `Debug` related API, or use `@debug.to_string` instead.")
 pub impl Show for Protocol
 
 ///|
-pub impl Show for Protocol with output(self, logger) {
+pub impl Show for Protocol with fn output(self, logger) {
   self.write_show(logger)
 }
+
+///|
+#deprecated("`Show` implementation for this type is deprecated, use `Debug` related API, or use `@debug.to_string` instead.")
+#doc(hidden)
+pub extend Protocol with Show::{to_string}
 
 ///|
 #deprecated("`Show` implementation for this type is deprecated, use `Debug` related API, or use `@debug.to_string` instead.")
 pub impl Show for URIParseError
 
 ///|
-pub impl Show for URIParseError with output(self, logger) {
+pub impl Show for URIParseError with fn output(self, logger) {
   match self {
     InvalidFormat => logger <+ "InvalidFormat"
     UnsupportedProtocol(protocol) =>
-      logger <+ "UnsupportedProtocol(\{to_repr(protocol)})"
+      logger <+ "UnsupportedProtocol(\{Repr(protocol)})"
   }
 }
 
 ///|
-#cfg(target="native")
+#deprecated("`Show` implementation for this type is deprecated, use `Debug` related API, or use `@debug.to_string` instead.")
+#doc(hidden)
+pub extend URIParseError with Show::{to_string}
+
+///|
+#cfg(any(target="native", target="wasm"))
 #deprecated("`Show` implementation for this type is deprecated, use `Debug` related API, or use `@debug.to_string` instead.")
 pub impl Show for ProxyError
 
 ///|
-#cfg(target="native")
-pub impl Show for ProxyError with output(self, logger) {
+#cfg(any(target="native", target="wasm"))
+pub impl Show for ProxyError with fn output(self, logger) {
   match self {
     ProxyError(response) => {
       logger <+ "ProxyError("
@@ -133,17 +158,206 @@ pub impl Show for ProxyError with output(self, logger) {
 }
 
 ///|
-#cfg(target="native")
+#cfg(any(target="native", target="wasm"))
+#deprecated("`Show` implementation for this type is deprecated, use `Debug` related API, or use `@debug.to_string` instead.")
+#doc(hidden)
+pub extend ProxyError with Show::{to_string}
+
+///|
+#cfg(any(target="native", target="wasm"))
 #deprecated("`Show` implementation for this type is deprecated, use `Debug` related API, or use `@debug.to_string` instead.")
 pub impl Show for HttpProtocolError
 
 ///|
-#cfg(target="native")
-pub impl Show for HttpProtocolError with output(self, logger) {
+#cfg(any(target="native", target="wasm"))
+pub impl Show for HttpProtocolError with fn output(self, logger) {
   match self {
     BadRequest => logger <+ "BadRequest"
     HttpVersionNotSupported(version) =>
-      logger <+ "HttpVersionNotSupported(\{to_repr(version)})"
+      logger <+ "HttpVersionNotSupported(\{Repr(version)})"
     NotImplemented => logger <+ "NotImplemented"
   }
+}
+
+///|
+#cfg(any(target="native", target="wasm"))
+#deprecated("`Show` implementation for this type is deprecated, use `Debug` related API, or use `@debug.to_string` instead.")
+#doc(hidden)
+pub extend HttpProtocolError with Show::{to_string}
+
+///|
+#cfg(any(target="native", target="wasm"))
+#deprecated
+#doc(hidden)
+pub extend ProxyError with Debug::{to_repr}
+
+///|
+#cfg(any(target="native", target="wasm"))
+#deprecated
+#doc(hidden)
+pub extend ProxyError with ToJson::{to_json}
+
+///|
+#cfg(any(target="native", target="wasm"))
+#deprecated
+#doc(hidden)
+pub extend ProxyError with Show::{output}
+
+///|
+#cfg(any(target="native", target="wasm"))
+#deprecated
+#doc(hidden)
+pub extend HttpProtocolError with Debug::{to_repr}
+
+///|
+#cfg(any(target="native", target="wasm"))
+#deprecated
+#doc(hidden)
+pub extend HttpProtocolError with ToJson::{to_json}
+
+///|
+#cfg(any(target="native", target="wasm"))
+#deprecated
+#doc(hidden)
+pub extend HttpProtocolError with Show::{output}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend RequestMethod with Debug::{to_repr}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend RequestMethod with Eq::{not_equal, equal}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend RequestMethod with Compare::{op_lt, op_le, op_ge, compare, op_gt}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend RequestMethod with Hash::{hash, hash_combine}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend RequestMethod with ToJson::{to_json}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend RequestMethod with Show::{output}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Request with Debug::{to_repr}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Request with ToJson::{to_json}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Request with Show::{output}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Response with Debug::{to_repr}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Response with ToJson::{to_json}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Response with Show::{output}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Protocol with Debug::{to_repr}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Protocol with Eq::{not_equal, equal}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Protocol with Compare::{op_lt, op_le, op_ge, compare, op_gt}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Protocol with Hash::{hash, hash_combine}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Protocol with ToJson::{to_json}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Protocol with Show::{output}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend URIParseError with Debug::{to_repr}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend URIParseError with ToJson::{to_json}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend URIParseError with Show::{output}
+
+///|
+#cfg(any(target="native", target="wasm"))
+#deprecated
+#doc(hidden)
+pub extend IncorrectBodyLength with Debug::{to_repr}
+
+///|
+#cfg(any(target="native", target="wasm"))
+#deprecated
+#doc(hidden)
+pub extend IncorrectBodyLength with ToJson::{to_json}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Cookie with Debug::{to_repr}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Cookie with ToJson::{to_json}
+
+///|
+#deprecated
+#doc(hidden)
+pub extend Client with @io.Reader::{_direct_read, _get_internal_buffer}
+
+///|
+#cfg(any(target="native", target="wasm"))
+#deprecated
+#doc(hidden)
+pub extend ServerConnection with @io.Reader::{
+  _direct_read,
+  _get_internal_buffer,
 }

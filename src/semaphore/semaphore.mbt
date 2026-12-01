@@ -14,26 +14,51 @@
 
 ///|
 priv struct Waiter {
-  // In the rare case where:
-  //
-  // - `release` wake up a waiter, the piece of resource is assigned to that waiter
-  // - the waiter is immediately cancelled after woken up by `release`,
-  //   but before the waiter's coroutine actually resumes execution
-  //
-  // we must swallow the cancellation signal,
-  // as otherwise the piece of resource will be gone forever.
-  // So we set `acquired = true` after waking up a waiter,
-  // and use this flag to protect against dangerous cancellation.
-  mut acquired : Bool
   // `None` indicates that the waiter is cancelled
-  mut coro : @coroutine.Coroutine?
+  coro : @coroutine.Coroutine
+  mut index : Int32
+  mut prev : Int32
+  mut next : Int32
 }
 
 ///|
+impl @cancellable_queue.Element for Waiter with fn get_index(self) {
+  self.index
+}
+
+///|
+impl @cancellable_queue.Element for Waiter with fn set_index(self, value) {
+  self.index = value
+}
+
+///|
+impl @cancellable_queue.Element for Waiter with fn get_next(self) {
+  self.next
+}
+
+///|
+impl @cancellable_queue.Element for Waiter with fn set_next(self, value) {
+  self.next = value
+}
+
+///|
+impl @cancellable_queue.Element for Waiter with fn get_prev(self) {
+  self.prev
+}
+
+///|
+impl @cancellable_queue.Element for Waiter with fn set_prev(self, value) {
+  self.prev = value
+}
+
+///|
+extend Waiter with @cancellable_queue.Element::{is_queued}
+
+///|
 pub struct Semaphore {
-  size : Int
-  priv mut value : Int
-  priv waiters : @deque.Deque[Waiter]
+  size : Int32
+  priv mut value : Int32
+  priv waiters : @cancellable_queue.Queue[Waiter]
 }
 
 ///|
@@ -42,14 +67,14 @@ pub struct Semaphore {
 /// will be set to `initial_value` (`size` by default)
 #alias(new, deprecated)
 pub fn Semaphore::Semaphore(
-  size : Int,
-  initial_value? : Int = size,
+  size : Int32,
+  initial_value~ : Int32 = size,
 ) -> Semaphore {
   if size <= 0 {
     abort("size of semaphore must be positive")
   }
-  guard initial_value >= 0 && initial_value <= size
-  { value: initial_value, size, waiters: @deque.Deque([]) }
+  guard! initial_value >= 0 && initial_value <= size
+  { value: initial_value, size, waiters: Queue(), }
 }
 
 ///|
@@ -65,13 +90,9 @@ pub fn Semaphore::release(self : Semaphore) -> Unit {
   if self.value >= self.size {
     abort("semaphore: too many release")
   }
-  while self.waiters.pop_front() is Some(waiter) {
-    if waiter.coro is Some(coro) {
-      waiter.acquired = true
-      coro.wake()
-      break
-    }
-  } nobreak {
+  if self.waiters.pop() is Some(waiter) {
+    waiter.coro.wake()
+  } else {
     self.value += 1
   }
 }
@@ -87,17 +108,32 @@ pub fn Semaphore::release(self : Semaphore) -> Unit {
 /// However, since `acquire` is a blocking point,
 /// the task running `acquire` may be cancelled,
 /// in this case, an cancellation will be raised from `acquire`.
-pub async fn Semaphore::acquire(self : Semaphore) -> Unit {
+pub async fn Semaphore::acquire(self : Semaphore) -> Unit noraise {
   if self.value > 0 {
     self.value -= 1
   } else {
-    let waiter = { coro: Some(@coroutine.current_coroutine()), acquired: false }
-    self.waiters.push_back(waiter)
-    @coroutine.suspend() catch {
-      _ if waiter.acquired => ()
-      err => {
-        waiter.coro = None
-        raise err
+    let waiter = {
+      coro: @coroutine.current_coroutine(),
+      index: -1,
+      next: -1,
+      prev: -1,
+    }
+    self.waiters.push(waiter)
+    match @coroutine.suspend_check_cancel() {
+      Continue => ()
+      Cancelled if !waiter.is_queued() =>
+        // In the rare case where:
+        //
+        // - `release` wake up a waiter, the piece of resource is assigned to that waiter
+        // - the waiter is immediately cancelled after woken up by `release`,
+        //   but before the waiter's coroutine actually resumes execution
+        //
+        // we must swallow the cancellation signal,
+        // as otherwise the piece of resource will be gone forever.
+        ()
+      Cancelled => {
+        self.waiters.remove(waiter)
+        @coroutine.raise_cancellation_signal()
       }
     }
   }

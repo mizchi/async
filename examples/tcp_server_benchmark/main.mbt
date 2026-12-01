@@ -19,12 +19,12 @@ let data : Bytes = Bytes::make(1024, 0)
 async fn client(
   rand : @random.Rand,
   dst : @socket.Addr,
-  total_conn~ : Int,
-  max_concurrent_conn~ : Int,
-  conn_duration~ : Int,
+  total_conn~ : Int32,
+  max_concurrent_conn~ : Int32,
+  conn_duration~ : Int32,
 ) -> (Int64, Double) {
   let mut throughput_sum : Int64 = 0
-  let mut latency_sum : Int64 = 0
+  let mut latency_sum : UInt64 = 0
   @async.with_task_group <| group => {
     let mut remaining = total_conn
     for _ in 0..<max_concurrent_conn {
@@ -38,10 +38,10 @@ async fn client(
           @async.with_task_group <| conn_group => {
             let mut send_count : Int64 = 0
             let mut recv_count : Int64 = 0
-            let mut before : Int64 = 0
+            let mut before : UInt64 = 0
             conn_group.spawn_loop(no_wait=true) <| () => {
               if send_count == 0 {
-                before = @async.now()
+                before = @env.now()
               }
               conn.write(data)
               send_count += data.length().to_int64()
@@ -49,7 +49,7 @@ async fn client(
             conn_group.spawn_loop(no_wait=true) <| () => {
               let n = conn.read(buf)
               if recv_count == 0 {
-                latency_sum += @async.now() - before
+                latency_sum += @env.now() - before
               }
               recv_count += n.to_int64()
             }
@@ -109,7 +109,7 @@ async fn main {
   let conn_duration = @string.parse_int(conn_duration_str)
   let addr = @socket.Addr::parse(addr_str)
   let rand = {
-    let seed = @buffer.new()
+    let seed = Buffer()
     let now = @env.now()
     seed
     ..write_uint64_le(now)

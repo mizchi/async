@@ -13,6 +13,7 @@
 // limitations under the License.
 
 ///|
+#derive(Eq, Debug)
 pub(all) enum FileKind {
   Unknown = 0
   Regular = 1
@@ -22,65 +23,34 @@ pub(all) enum FileKind {
   Pipe = 5
   BlockDevice = 6
   CharDevice = 7
-} derive(Eq, Debug)
+  Console = 8
+}
 
 ///|
-pub fn FileKind::unsafe_from_int(value : Int) -> FileKind = "%identity"
+let known_kinds : ReadOnlyArray[FileKind] = [
+  Regular,
+  Directory,
+  SymLink,
+  Socket,
+  Pipe,
+  BlockDevice,
+  CharDevice,
+  Console,
+]
 
 ///|
-pub fn FileKind::can_poll(self : FileKind) -> Bool {
-  match self {
-    Socket | Pipe | CharDevice => true
-    Unknown | Regular | Directory | SymLink | BlockDevice => false
+pub fn FileKind::from_int(value : Int32) -> FileKind {
+  if value >= 1 && value - 1 < known_kinds.length() {
+    known_kinds[value - 1]
+  } else {
+    Unknown
   }
 }
 
 ///|
-struct FileTime(FixedArray[Byte])
-
-///|
-extern "C" fn FileTime::size() -> Int = "moonbitlang_async_sizeof_file_time"
-
-///|
-pub fn FileTime::new() -> FileTime {
-  FixedArray::make(FileTime::size(), b'\x00')
-}
-
-///|
-#borrow(self)
-extern "C" fn FileTime::atime_sec_ffi(self : FileTime) -> Int64 = "moonbitlang_async_get_atime_sec"
-
-///|
-#borrow(self)
-extern "C" fn FileTime::atime_nsec_ffi(self : FileTime) -> Int = "moonbitlang_async_get_atime_nsec"
-
-///|
-pub fn FileTime::atime(self : FileTime) -> (Int64, Int) {
-  (self.atime_sec_ffi(), self.atime_nsec_ffi())
-}
-
-///|
-#borrow(self)
-extern "C" fn FileTime::mtime_sec_ffi(self : FileTime) -> Int64 = "moonbitlang_async_get_mtime_sec"
-
-///|
-#borrow(self)
-extern "C" fn FileTime::mtime_nsec_ffi(self : FileTime) -> Int = "moonbitlang_async_get_mtime_nsec"
-
-///|
-pub fn FileTime::mtime(self : FileTime) -> (Int64, Int) {
-  (self.mtime_sec_ffi(), self.mtime_nsec_ffi())
-}
-
-///|
-#borrow(self)
-extern "C" fn FileTime::ctime_sec_ffi(self : FileTime) -> Int64 = "moonbitlang_async_get_ctime_sec"
-
-///|
-#borrow(self)
-extern "C" fn FileTime::ctime_nsec_ffi(self : FileTime) -> Int = "moonbitlang_async_get_ctime_nsec"
-
-///|
-pub fn FileTime::ctime(self : FileTime) -> (Int64, Int) {
-  (self.ctime_sec_ffi(), self.ctime_nsec_ffi())
+pub fn FileKind::can_poll(self : FileKind) -> Bool {
+  match self {
+    Socket | Pipe | CharDevice | Console => true
+    Unknown | Regular | Directory | SymLink | BlockDevice => false
+  }
 }

@@ -32,61 +32,49 @@ struct Client {
 
 ///|
 /// Error raised when the proxy responded with a non-2XX response code
+#derive(Debug, ToJson)
 pub suberror ProxyError {
   ProxyError(Response)
-} derive(Debug, ToJson)
+}
 
 ///|
 async fn Client::connect(
   host : StringView,
-  headers? : Map[String, String] = {},
-  protocol? : Protocol = Https,
+  headers~ : Headers = Map([]),
+  protocol~ : Protocol = Https,
   proxy? : Client,
-  trust? : @tls.TrustedRoot = SystemRoot,
+  trust~ : @tls.TrustedRoot = SystemRoot,
 ) -> Client {
   let (hostname, port) = resolve_host(host, protocol~)
   let transport = if proxy is Some(proxy) {
-    try {
-      let response = proxy
-        ..request(Connect, "\{hostname}:\{port}")
-        .end_request()
-      guard response.code is (200..<300) else { raise ProxyError(response) }
-      proxy..skip_response_body().enter_passthrough_mode()
-    } catch {
-      err => {
-        proxy.close()
-        raise err
-      }
-    }
+    errdefer proxy.close()
+    let response = proxy..request(Connect, "\{hostname}:\{port}").end_request()
+    guard response.code is (200..<300) else { raise ProxyError(response) }
+    proxy..skip_response_body().enter_passthrough_mode()
     Proxy(proxy)
   } else {
     Plain(@socket.Tcp::connect_to_host(hostname, port~))
   }
-  headers["Host"] = host.to_owned()
-  let (tls, reader, sender) = match (protocol, transport) {
-    (Http, Plain(conn)) =>
-      (None, Reader::new(conn), Sender::new(conn, headers~))
-    (Https, Plain(conn)) => {
-      let tls = @tls.Tls::client(conn, host=hostname.to_owned(), trust~) catch {
-        err => {
-          transport.close()
-          raise err
-        }
-      }
-      (Some(tls), Reader::new(tls), Sender::new(tls, headers~))
-    }
-    (Http, Proxy(proxy)) =>
-      (None, Reader::new(proxy), Sender::new(proxy, headers~))
-    (Https, Proxy(proxy)) => {
-      let tls = @tls.Tls::client(proxy, host=hostname.to_owned(), trust~) catch {
-        err => {
-          transport.close()
-          raise err
-        }
-      }
-      (Some(tls), Reader::new(tls), Sender::new(tls, headers~))
+  errdefer transport.close()
+  let user_agent = headers.get("User-Agent")
+  let (read_transport, write_transport) = match transport {
+    Plain(conn) => (conn as &@io.Reader, conn as &@io.Writer)
+    Proxy(conn) => (conn as &@io.Reader, conn as &@io.Writer)
+  }
+  let (tls, read_transport, write_transport) = match protocol {
+    Http => (None, read_transport, write_transport)
+    Https => {
+      let tls = @tls.Tls::client_from_pair(
+        read_transport,
+        write_transport,
+        host=hostname.to_owned(),
+        trust~,
+      )
+      (Some(tls), tls, tls)
     }
   }
+  let reader = Reader::new(read_transport)
+  let sender = Sender::client(write_transport, host~, user_agent?, headers~)
   {
     transport,
     tls,
@@ -111,11 +99,13 @@ async fn Client::connect(
 /// i.e. all requests made from this client will share these headers.
 /// The ownership of `headers` will be transferred to the new client,
 /// so `headers` should not be used by the caller later.
-/// The following headers is automatically set,
+/// The following headers are managed automatically
 /// and must not be specified in `headers`:
 ///
 /// - Host
 /// - Content-Length, Transfer-Encoding
+///
+/// `User-Agent` may be specified in `headers` to override the library default.
 ///
 /// If `proxy` is present, it should be another HTTP client in a clean state.
 /// The new client will send a `CONNECT` request via the proxy client
@@ -129,9 +119,9 @@ async fn Client::connect(
 #label_migration(verify, fill=false, msg="use `trust` instead")
 pub async fn Client::Client(
   uri : String,
-  headers? : Map[String, String] = {},
+  headers~ : Headers = Map([]),
   proxy? : Client,
-  verify? : Bool = true,
+  verify~ : Bool = true,
   trust? : @tls.TrustedRoot,
 ) -> Client {
   let (protocol, host, path) = resolve_url(uri)
@@ -164,13 +154,39 @@ pub fn Client::close(self : Client) -> Unit {
 }
 
 ///|
-pub impl @io.Reader for Client with _direct_read(self, buf, offset~, max_len~) {
+pub impl @io.Reader for Client with fn _direct_read(
+  self,
+  buf,
+  offset~,
+  max_len~,
+) {
   self.reader._direct_read(buf, offset~, max_len~)
 }
 
 ///|
-pub impl @io.Reader for Client with _get_internal_buffer(self) {
+pub impl @io.Reader for Client with fn _get_internal_buffer(self) {
   self.reader._get_internal_buffer()
+}
+
+///|
+pub extend Client with @io.Reader::{
+  read,
+  drop,
+  read_exactly,
+  read_some,
+  read_all,
+  read_until,
+}
+
+///|
+/// Get the trailer of current response message.
+///
+/// MUST be called AFTER all content of current message body has been read,
+/// and BEFORE reading the next response, otherwise this method will crash immediately.
+///
+/// If the message is not chunk encoded, an empty header map will be returned.
+pub fn Client::trailer(self : Client) -> Headers {
+  self.reader.trailer.unwrap()
 }
 
 ///|
@@ -180,16 +196,19 @@ pub impl @io.Reader for Client with _get_internal_buffer(self) {
 ///
 /// Writing to `@http.Client` MAY be buffered,
 /// call `flush` manually to ensure data is delivered to the remote peer.
-pub impl @io.Writer for Client with write_once(self, buf, offset~, len~) {
-  guard !(self.sender.mode is SendingHeader)
+pub impl @io.Writer for Client with fn write_once(self, buf, offset~, len~) {
+  guard! !(self.sender.mode is SendingHeader)
   self.sender.write_once(buf, offset~, len~)
 }
 
 ///|
-pub impl @io.Writer for Client with write_reader(self, reader) {
-  guard !(self.sender.mode is SendingHeader)
+pub impl @io.Writer for Client with fn write_reader(self, reader) {
+  guard! !(self.sender.mode is SendingHeader)
   self.sender.write_reader(reader)
 }
+
+///|
+pub extend Client with @io.Writer::{write_once, write, write_reader}
 
 ///|
 /// Flush buffered data in the request body being sent, if any.
@@ -207,16 +226,33 @@ pub async fn Client::flush(self : Client) -> Unit {
 ///
 /// If the body of the last response is still not consumed,
 /// it will be discarded.
-pub async fn Client::end_request(self : Client) -> Response {
+///
+/// `1XX` response, except for `101 Switching Protocol`,
+/// will be automatically processed and discarded,
+/// and the returned response is always the final response (or `101`).
+/// `on_informational_response`, if present,
+/// will be invoked for every skipped `1XX` informational response.
+pub async fn Client::end_request(
+  self : Client,
+  on_informational_response? : async (Response) -> Unit,
+) -> Response {
   self.sender.end_body()
-  self.reader.skip_body()
-  let response = self.reader.read_response(
-    request_method=self.request_method,
-    auto_decompress=self.auto_decompress,
-  )
-  self.request_method = None
-  self.auto_decompress = false
-  response
+  for ;; {
+    self.reader.skip_body()
+    let response = self.reader.read_response(
+      request_method=self.request_method,
+      auto_decompress=self.auto_decompress,
+    )
+    if response.code is (100 | 102..<200) {
+      if on_informational_response is Some(callback) {
+        callback(response)
+      }
+      continue
+    }
+    self.request_method = None
+    self.auto_decompress = false
+    break response
+  }
 }
 
 ///|
@@ -237,6 +273,9 @@ pub async fn Client::end_request(self : Client) -> Response {
 /// - Host
 /// - Transfer-Encoding
 ///
+/// `User-Agent` may be specified in `extra_headers` to override the value
+/// configured when the client was created for this request only.
+///
 /// If `Content-Length` is present in `extra_headers`,
 /// it should be the total length of the request body.
 /// The request body can still be sent incrementally,
@@ -246,7 +285,7 @@ pub async fn Client::request(
   self : Client,
   meth : RequestMethod,
   path : StringView,
-  extra_headers? : Map[String, String] = {},
+  extra_headers~ : Headers = Map([]),
 ) -> Unit {
   self.auto_decompress = self.sender.send_request(meth, path, extra_headers~)
   self.request_method = Some(meth)
@@ -261,10 +300,11 @@ pub async fn Client::skip_response_body(self : Client) -> Unit {
 
 ///|
 /// Perform a `GET` request to the server, see `Client::request` for more details.
+#label_migration(body, fill=false, msg="`GET` request should not contain a body")
 pub async fn Client::get(
   self : Client,
   path : String,
-  extra_headers? : Map[String, String] = {},
+  extra_headers~ : Headers = Map([]),
   body? : &@io.Data,
 ) -> Response {
   self.request(Get, path, extra_headers~)
@@ -280,7 +320,7 @@ pub async fn Client::put(
   self : Client,
   path : String,
   body : &@io.Data,
-  extra_headers? : Map[String, String] = {},
+  extra_headers~ : Headers = Map([]),
 ) -> Response {
   self..request(Put, path, extra_headers~)..write(body).end_request()
 }
@@ -291,7 +331,7 @@ pub async fn Client::post(
   self : Client,
   path : String,
   body : &@io.Data,
-  extra_headers? : Map[String, String] = {},
+  extra_headers~ : Headers = Map([]),
 ) -> Response {
   self..request(Post, path, extra_headers~)..write(body).end_request()
 }
@@ -310,7 +350,7 @@ pub async fn Client::post(
 /// (i.e. not in the middle of sending a request).
 /// Unread data from the body of the last response will be discarded.
 pub async fn Client::enter_passthrough_mode(self : Client) -> Unit {
-  guard self.sender.mode is SendingHeader
+  guard! self.sender.mode is SendingHeader
   self.reader.enter_passthrough_mode()
   self.sender.enter_passthrough_mode()
 }

@@ -14,18 +14,19 @@
  * limitations under the License.
  */
 
+#include <moonbit.h>
+
 #ifdef _WIN32
 
 #include <windows.h>
-#include <moonbit.h>
 
 #else
 
 #include <unistd.h>
-#include <moonbit.h>
 
 #endif
 
+MOONBIT_FFI_EXPORT
 uint32_t moonbitlang_async_getpid() {
 #ifdef _WIN32
   return GetCurrentProcessId();

@@ -25,18 +25,18 @@
 /// ```mbt check
 /// test {
 ///   let bytes : Bytes = [0, 1, 15, 16, 31, 32, 65, 10, 13, 9, 127]
-///   let rendered = ascii_to_string(bytes)
+///   let rendered = @bytes_util.ascii_to_string(bytes)
 ///   inspect(rendered, content="\\x0\\x1\\xf\\x10\\x1f A\n\\r\\t\\x7f")
 /// }
 /// ```
 pub fn ascii_to_string(ascii : BytesView) -> String {
-  let builder = StringBuilder::new()
+  let builder = StringBuilder()
   for byte in ascii {
     match byte {
       b'\n' => builder.write_char('\n')
       b'\r' => builder <+ "\\r"
       b'\t' => builder <+ "\\t"
-      32..=126 => builder.write_char(byte.to_int().unsafe_to_char())
+      32..<=126 => builder.write_char(byte.to_int().unsafe_to_char())
       x =>
         builder
         ..write_string("\\x")

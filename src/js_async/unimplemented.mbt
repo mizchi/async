@@ -15,7 +15,7 @@
 ///|
 #coverage.skip
 let _ignore_unused_import : Unit = {
-  ignore(@coroutine.spawn)
+  ignore(@coroutine.Coroutine::wake)
   ignore(@event_loop.Timer::new)
 }
 
@@ -37,11 +37,14 @@ suberror JsError {
 ///|
 #internal(unimplemented, "unimplemented in native backend")
 #coverage.skip
-pub impl Show for JsError with output(self, _logger) {
+pub impl Show for JsError with fn output(self, _logger) {
   let JsError(x) = self
   let _ = JsError(x)
   abort("unimplemented in native backend")
 }
+
+///|
+pub extend JsError with Show::{to_string}
 
 ///|
 /// A JavaScript `AbortController` used to cancel promises
@@ -199,13 +202,13 @@ pub fn ReadableStream::close(self : ReadableStream) -> Unit {
 
 ///|
 #coverage.skip
-pub impl @io.Reader for ReadableStream with _get_internal_buffer(_) {
+pub impl @io.Reader for ReadableStream with fn _get_internal_buffer(_) {
   abort("unimplemented in native backend")
 }
 
 ///|
 #coverage.skip
-pub impl @io.Reader for ReadableStream with _direct_read(
+pub impl @io.Reader for ReadableStream with fn _direct_read(
   _,
   _,
   offset~,
@@ -214,6 +217,16 @@ pub impl @io.Reader for ReadableStream with _direct_read(
   ignore(offset)
   ignore(max_len)
   abort("unimplemented in native backend")
+}
+
+///|
+pub extend ReadableStream with @io.Reader::{
+  read,
+  read_some,
+  drop,
+  read_all,
+  read_until,
+  read_exactly,
 }
 
 ///|

@@ -13,36 +13,59 @@
 // limitations under the License.
 
 ///|
-#cfg(not(platform="windows"))
+#cfg(all(target="native", not(platform="windows")))
+extern "C" fn gai_strerror(code : Int32) -> @c_buffer.Buffer = "gai_strerror"
+
+///|
+#cfg(all(target="native", not(platform="windows")))
+fn gai_error_to_string(code : Int32) -> String {
+  @os_string.decode(gai_strerror(code))
+}
+
+///|
+#cfg(all(target="native", not(platform="windows")))
 #borrow(buf, addr)
-extern "C" fn recvfrom_ffi(
+extern "C" fn recvfrom_unix_ffi(
   fd : @fd_util.Fd,
   buf : FixedArray[Byte],
-  offset~ : Int,
-  len~ : Int,
+  offset~ : Int32,
+  len~ : Int32,
   addr~ : Bytes,
-) -> Int = "moonbitlang_async_recvfrom"
+) -> Int32 = "moonbitlang_async_recvfrom"
+
+///|
+#unsafe_skip_stub_check
+#borrow(buf, addr)
+#cfg(target="wasm")
+fn recvfrom_unix_ffi(
+  fd : @fd_util.Fd,
+  buf : FixedArray[Byte],
+  offset~ : Int32,
+  len~ : Int32,
+  addr~ : Bytes,
+  addr_len~ : Int32 = addr.length(),
+) -> Int32 = "moonbitlang/async" "socket/recvfrom/unix"
 
 ///|
 #cfg(not(platform="windows"))
-pub async fn IoHandle::recvfrom(
+async fn IoHandle::recvfrom_unix(
   handle : IoHandle,
   buf : FixedArray[Byte],
-  offset~ : Int,
-  len~ : Int,
+  offset~ : Int32,
+  len~ : Int32,
   addr~ : Bytes,
   context~ : String,
-) -> Int {
-  @coroutine.check_cancellation()
-  handle.prepare_read()
-  let ret = recvfrom_ffi(handle.fd, buf, offset~, len~, addr~)
+) -> Int32 {
+  let ret = recvfrom_unix_ffi(handle.fd, buf, offset~, len~, addr~)
   if ret >= 0 {
-    @coroutine.pause()
+    // The `pause` here prevent a busy loop from exhausting the whole program,
+    // and give chance for other tasks to execute.
+    @coroutine.pause_nocancel()
     return ret
   }
   let ret = if @os_error.is_nonblocking_io_error() {
     handle.wait_read()
-    recvfrom_ffi(handle.fd, buf, offset~, len~, addr~)
+    recvfrom_unix_ffi(handle.fd, buf, offset~, len~, addr~)
   } else {
     ret
   }
@@ -53,36 +76,61 @@ pub async fn IoHandle::recvfrom(
 }
 
 ///|
-#cfg(not(platform="windows"))
+#cfg(all(target="native", not(platform="windows")))
+pub async fn IoHandle::recvfrom(
+  handle : IoHandle,
+  buf : FixedArray[Byte],
+  offset~ : Int32,
+  len~ : Int32,
+  addr~ : Bytes,
+  context~ : String,
+) -> Int32 {
+  @coroutine.check_cancellation()
+  handle.recvfrom_unix(buf, offset~, len~, addr~, context~)
+}
+
+///|
+#cfg(all(target="native", not(platform="windows")))
 #borrow(buf, addr)
-extern "C" fn sendto_ffi(
+extern "C" fn sendto_unix_ffi(
   fd : @fd_util.Fd,
   buf : Bytes,
-  offset~ : Int,
-  len~ : Int,
+  offset~ : Int32,
+  len~ : Int32,
   addr~ : Bytes,
-) -> Int = "moonbitlang_async_sendto"
+) -> Int32 = "moonbitlang_async_sendto"
+
+///|
+#unsafe_skip_stub_check
+#borrow(buf, addr)
+#cfg(target="wasm")
+fn sendto_unix_ffi(
+  fd : @fd_util.Fd,
+  buf : Bytes,
+  offset~ : Int32,
+  len~ : Int32,
+  addr~ : Bytes,
+  addr_len~ : Int32 = addr.length(),
+) -> Int32 = "moonbitlang/async" "socket/sendto/unix"
 
 ///|
 #cfg(not(platform="windows"))
-pub async fn IoHandle::sendto(
+async fn IoHandle::sendto_unix(
   handle : IoHandle,
   buf : Bytes,
-  offset~ : Int,
-  len~ : Int,
+  offset~ : Int32,
+  len~ : Int32,
   addr~ : Bytes,
   context~ : String,
-) -> Int {
-  @coroutine.check_cancellation()
-  handle.prepare_write()
-  let ret = sendto_ffi(handle.fd, buf, offset~, len~, addr~)
+) -> Int32 {
+  let ret = sendto_unix_ffi(handle.fd, buf, offset~, len~, addr~)
   if ret >= 0 {
-    @coroutine.pause()
+    @coroutine.pause_nocancel()
     return ret
   }
   let ret = if @os_error.is_nonblocking_io_error() {
     handle.wait_write()
-    sendto_ffi(handle.fd, buf, offset~, len~, addr~)
+    sendto_unix_ffi(handle.fd, buf, offset~, len~, addr~)
   } else {
     ret
   }
@@ -93,24 +141,51 @@ pub async fn IoHandle::sendto(
 }
 
 ///|
-#cfg(not(platform="windows"))
+#cfg(all(target="native", not(platform="windows")))
+pub async fn IoHandle::sendto(
+  handle : IoHandle,
+  buf : Bytes,
+  offset~ : Int32,
+  len~ : Int32,
+  addr~ : Bytes,
+  context~ : String,
+) -> Int32 {
+  @coroutine.check_cancellation()
+  handle.sendto_unix(buf, offset~, len~, addr~, context~)
+}
+
+///|
+#cfg(all(target="native", not(platform="windows")))
 #borrow(addr)
-extern "C" fn connect_ffi(sock : @fd_util.Fd, addr : Bytes) -> Int = "moonbitlang_async_connect"
+extern "C" fn connect_unix_ffi(sock : @fd_util.Fd, addr : Bytes) -> Int32 = "moonbitlang_async_connect"
+
+///|
+#cfg(target="wasm")
+#unsafe_skip_stub_check
+#borrow(addr)
+fn connect_unix_ffi(
+  sock : @fd_util.Fd,
+  addr : Bytes,
+  addr_len~ : Int32 = addr.length(),
+) -> Int32 = "moonbitlang/async" "socket/connect/unix"
+
+///|
+#cfg(all(target="native", not(platform="windows")))
+extern "C" fn get_socket_err(sock : @fd_util.Fd) -> Int32 = "moonbitlang_async_getsockerr"
+
+///|
+#cfg(target="wasm")
+#unsafe_skip_stub_check
+fn get_socket_err(sock : @fd_util.Fd) -> Int32 = "moonbitlang/async" "socket/getsockerr/unix"
 
 ///|
 #cfg(not(platform="windows"))
-extern "C" fn get_socket_err(sock : @fd_util.Fd) -> Int = "moonbitlang_async_getsockerr"
-
-///|
-#cfg(not(platform="windows"))
-pub async fn IoHandle::connect(
+async fn IoHandle::connect_unix(
   handle : IoHandle,
   addr : Bytes,
   context~ : String,
 ) -> Unit {
-  @coroutine.check_cancellation()
-  handle.prepare_write()
-  if 0 == connect_ffi(handle.fd, addr) {
+  if 0 == connect_unix_ffi(handle.fd, addr) {
     return
   }
   if @os_error.is_nonblocking_io_error() {
@@ -127,29 +202,55 @@ pub async fn IoHandle::connect(
 }
 
 ///|
-#cfg(not(platform="windows"))
+#cfg(all(target="native", not(platform="windows")))
+pub async fn IoHandle::connect(
+  handle : IoHandle,
+  addr : Bytes,
+  context~ : String,
+) -> Unit {
+  @coroutine.check_cancellation()
+  handle.connect_unix(addr, context~)
+}
+
+///|
+#cfg(all(target="native", not(platform="windows")))
 #borrow(addr_buf)
-extern "C" fn accept_ffi(sock : @fd_util.Fd, addr_buf : Bytes) -> Int = "moonbitlang_async_accept"
+extern "C" fn accept_unix_ffi(
+  sock : @fd_util.Fd,
+  addr_buf : Bytes,
+) -> @fd_util.Fd = "moonbitlang_async_accept"
+
+///|
+#cfg(target="wasm")
+#unsafe_skip_stub_check
+#borrow(addr_buf)
+fn accept_unix_ffi(
+  sock : @fd_util.Fd,
+  addr_buf : Bytes,
+  addr_len~ : Int32 = addr_buf.length(),
+) -> @fd_util.Fd = "moonbitlang/async" "socket/accept/unix"
 
 ///|
 #cfg(not(platform="windows"))
-pub async fn IoHandle::accept(
+pub async fn IoHandle::accept_unix(
   handle : IoHandle,
   addr : Bytes,
   context~ : String,
 ) -> IoHandle {
   @coroutine.check_cancellation()
-  handle.prepare_read()
-  let conn = accept_ffi(handle.fd, addr)
-  let conn = if conn >= 0 {
+  let conn = accept_unix_ffi(handle.fd, addr)
+  let conn = if @fd_util.fd_is_valid(conn) {
+    // The `pause` here prevent a busy `accept` loop from exhausting the whole program,
+    // and give chance for other tasks to execute.
+    @coroutine.pause_nocancel()
     conn
   } else if @os_error.is_nonblocking_io_error() {
     handle.wait_read()
-    accept_ffi(handle.fd, addr)
+    accept_unix_ffi(handle.fd, addr)
   } else {
     conn
   }
-  if conn < 0 {
+  if !@fd_util.fd_is_valid(conn) {
     @os_error.check_errno(context)
   }
   IoHandle::from_fd(conn, kind=Socket)

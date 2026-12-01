@@ -19,27 +19,27 @@ priv enum DecodeMode {
   DynamicHeader(is_final~ : Bool)
   DynamicCodeLengths(
     is_final~ : Bool,
-    hlit~ : Int,
-    hdist~ : Int,
-    hclen~ : Int,
-    index~ : Int,
-    code_lengths~ : FixedArray[Int]
+    hlit~ : Int32,
+    hdist~ : Int32,
+    hclen~ : Int32,
+    index~ : Int32,
+    code_lengths~ : FixedArray[Int32],
   )
   DynamicLengths(
     is_final~ : Bool,
-    hlit~ : Int,
-    hdist~ : Int,
+    hlit~ : Int32,
+    hdist~ : Int32,
     code_tree~ : HuffmanTree,
-    index~ : Int,
-    previous~ : Int,
-    lengths~ : FixedArray[Int]
+    index~ : Int32,
+    previous~ : Int32,
+    lengths~ : FixedArray[Int32],
   )
   StoredLengths(is_final~ : Bool)
-  StoredBlock(is_final~ : Bool, remaining~ : Int)
+  StoredBlock(is_final~ : Bool, remaining~ : Int32)
   HuffmanBlock(
     is_final~ : Bool,
     literal_tree~ : HuffmanTree,
-    distance_tree~ : HuffmanTree
+    distance_tree~ : HuffmanTree,
   )
   Trailer
   Finished
@@ -49,31 +49,31 @@ priv enum DecodeMode {
 struct Decoder {
   trailer_state : TrailerState
   mut mode : DecodeMode
-  mut bit_buffer : UInt
-  mut bit_count : Int
-  mut copy_remaining : Int
-  mut copy_distance : Int
+  mut bit_buffer : UInt32
+  mut bit_count : Int32
+  mut copy_remaining : Int32
+  mut copy_distance : Int32
   mut pending_buf : FixedArray[Byte]
-  mut pending_len : Int
+  mut pending_len : Int32
   history : FixedArray[Byte]
-  mut history_pos : Int
-  mut history_len : Int
+  mut history_pos : Int32
+  mut history_len : Int32
 }
 
 ///|
 priv struct DecodeInput {
   input : Bytes
-  end : Int
-  mut index : Int
-  mut bit_buffer : UInt
-  mut bit_count : Int
+  end : Int32
+  mut index : Int32
+  mut bit_buffer : UInt32
+  mut bit_count : Int32
 }
 
 ///|
 fn DecodeInput::new(
   input : Bytes,
-  start : Int,
-  end : Int,
+  start : Int32,
+  end : Int32,
   decoder : Decoder,
 ) -> DecodeInput {
   {
@@ -135,12 +135,12 @@ pub fn Decoder::is_finished(self : Decoder) -> Bool {
 /// Return the minimum compressed input required for
 /// the next `write` call to make any progress.
 /// The caller may provide more than this amount.
-pub fn Decoder::minimum_input_size(self : Decoder) -> Int {
+pub fn Decoder::minimum_input_size(self : Decoder) -> Int32 {
   @cmp.maximum(0, self.raw_minimum_input_size() - self.pending_len)
 }
 
 ///|
-fn Decoder::raw_minimum_input_size(self : Decoder) -> Int {
+fn Decoder::raw_minimum_input_size(self : Decoder) -> Int32 {
   match self.mode {
     Header => HEADER_SIZE
     DynamicHeader(_) => @cmp.maximum(0, (14 - self.bit_count + 7) / 8)
@@ -169,7 +169,7 @@ fn Decoder::raw_minimum_input_size(self : Decoder) -> Int {
 }
 
 ///|
-fn Decoder::ensure_pending_capacity(self : Decoder, len : Int) -> Unit {
+fn Decoder::ensure_pending_capacity(self : Decoder, len : Int32) -> Unit {
   guard len > self.pending_buf.length() else { return }
   let new_buf = FixedArray::make(len, b'\x00')
   if self.pending_len > 0 {
@@ -179,7 +179,7 @@ fn Decoder::ensure_pending_capacity(self : Decoder, len : Int) -> Unit {
 }
 
 ///|
-fn Decoder::drop_pending(self : Decoder, len : Int) -> Unit {
+fn Decoder::drop_pending(self : Decoder, len : Int32) -> Unit {
   guard len > 0 else { return }
   self.pending_len -= len
   if self.pending_len > 0 {
@@ -196,8 +196,8 @@ fn Decoder::drop_pending(self : Decoder, len : Int) -> Unit {
 fn Decoder::copy_to_pending(
   self : Decoder,
   input : Bytes,
-  input_offset : Int,
-  len : Int,
+  input_offset : Int32,
+  len : Int32,
 ) -> Unit {
   guard len > 0 else { return }
   self.ensure_pending_capacity(self.pending_len + len)
@@ -211,10 +211,10 @@ fn Decoder::copy_to_pending(
 pub fn Decoder::write_partial_data(
   self : Decoder,
   input : Bytes,
-  input_offset? : Int = 0,
-  input_len? : Int = input.length() - input_offset,
+  input_offset~ : Int32 = 0,
+  input_len~ : Int32 = input.length() - input_offset,
 ) -> Unit {
-  guard input_len < self.minimum_input_size()
+  guard! input_len < self.minimum_input_size()
   self.ensure_pending_capacity(self.raw_minimum_input_size())
   self.copy_to_pending(input, input_offset, input_len)
 }
@@ -247,11 +247,11 @@ fn Decoder::finish_dynamic_code_lengths(
   self : Decoder,
   input : DecodeInput,
   is_final~ : Bool,
-  hlit~ : Int,
-  hdist~ : Int,
-  hclen~ : Int,
-  code_lengths : FixedArray[Int],
-  length_index~ : Int,
+  hlit~ : Int32,
+  hdist~ : Int32,
+  hclen~ : Int32,
+  code_lengths : FixedArray[Int32],
+  length_index~ : Int32,
 ) -> Unit raise {
   for i in length_index..<hclen {
     let bits = input.read_bits(3)
@@ -273,9 +273,9 @@ fn Decoder::finish_dynamic_code_lengths(
 fn Decoder::finish_dynamic_trees(
   self : Decoder,
   is_final~ : Bool,
-  hlit~ : Int,
-  hdist~ : Int,
-  lengths : FixedArray[Int],
+  hlit~ : Int32,
+  hdist~ : Int32,
+  lengths : FixedArray[Int32],
 ) -> Unit raise {
   let literal_lengths = FixedArray::make(hlit, 0)
   for i in 0..<hlit {
@@ -300,12 +300,12 @@ fn Decoder::decode_dynamic_length_step(
   self : Decoder,
   input : DecodeInput,
   is_final~ : Bool,
-  hlit~ : Int,
-  hdist~ : Int,
+  hlit~ : Int32,
+  hdist~ : Int32,
   code_tree~ : HuffmanTree,
-  lengths : FixedArray[Int],
-  length_index~ : Int,
-  previous~ : Int,
+  lengths : FixedArray[Int32],
+  length_index~ : Int32,
+  previous~ : Int32,
 ) -> Unit raise {
   let total = hlit + hdist
   guard length_index < total else {
@@ -316,7 +316,7 @@ fn Decoder::decode_dynamic_length_step(
   let mut previous = previous
   let symbol = input.decode_symbol(code_tree)
   match symbol {
-    0..=15 => {
+    0..<=15 => {
       lengths[length_index] = symbol
       previous = symbol
       length_index += 1
@@ -385,12 +385,15 @@ fn Decoder::finish_header(self : Decoder, input : DecodeInput) -> Unit raise {
 }
 
 ///|
-fn Decoder::available_output(output_capacity : Int, produced : Int) -> Int {
+fn Decoder::available_output(
+  output_capacity : Int32,
+  produced : Int32,
+) -> Int32 {
   output_capacity - produced
 }
 
 ///|
-fn Decoder::minimum_huffman_input_size(self : Decoder) -> Int {
+fn Decoder::minimum_huffman_input_size(self : Decoder) -> Int32 {
   let needed_bits = 48 - self.bit_count
   if needed_bits <= 0 {
     0
@@ -401,7 +404,7 @@ fn Decoder::minimum_huffman_input_size(self : Decoder) -> Int {
 
 ///|
 fn Decoder::append_history(self : Decoder, byte : Byte) -> Unit {
-  self.history[self.history_pos] = byte
+  self.history.unsafe_set(self.history_pos, byte)
   self.history_pos = (self.history_pos + 1) & 0x7fff
   if self.history_len < 32768 {
     self.history_len += 1
@@ -412,31 +415,23 @@ fn Decoder::append_history(self : Decoder, byte : Byte) -> Unit {
 fn Decoder::append_history_bytes(
   self : Decoder,
   src : FixedArray[Byte],
-  src_offset : Int,
-  len : Int,
+  src_offset : Int32,
+  len : Int32,
 ) -> Unit {
   guard len > 0 else { return }
   let first_len = @cmp.minimum(len, 32768 - self.history_pos)
-  src.blit_to(
-    self.history,
-    src_offset~,
-    dst_offset=self.history_pos,
-    len=first_len,
-  )
+  // Callers provide a valid source range; `first_len` is capped at the end of
+  // the history ring.
+  self.history.unsafe_blit(self.history_pos, src, src_offset, first_len)
   if first_len < len {
-    src.blit_to(
-      self.history,
-      src_offset=src_offset + first_len,
-      dst_offset=0,
-      len=len - first_len,
-    )
+    self.history.unsafe_blit(0, src, src_offset + first_len, len - first_len)
   }
   self.history_pos = (self.history_pos + len) & 0x7fff
   self.history_len = @cmp.minimum(32768, self.history_len + len)
 }
 
 ///|
-fn Decoder::history_index(self : Decoder, distance : Int) -> Int raise {
+fn Decoder::history_index(self : Decoder, distance : Int32) -> Int32 raise {
   guard distance >= 1 && distance <= self.history_len else {
     raise InvalidBlock("invalid distance too far back")
   }
@@ -451,18 +446,25 @@ fn Decoder::history_index(self : Decoder, distance : Int) -> Int raise {
 fn Decoder::write_output_byte(
   self : Decoder,
   output : FixedArray[Byte],
-  output_offset : Int,
-  produced : Int,
+  output_offset : Int32,
+  produced : Int32,
   byte : Byte,
-) -> Int {
-  output[output_offset + produced] = byte
-  self.trailer_state.update(
-    output.unsafe_reinterpret_as_bytes()[output_offset + produced:output_offset +
-    produced +
-    1],
-  )
+) -> Int32 {
+  output.unsafe_set(output_offset + produced, byte)
   self.append_history(byte)
   produced + 1
+}
+
+///|
+fn Decoder::update_trailer_output(
+  self : Decoder,
+  output : FixedArray[Byte],
+  output_offset : Int32,
+  end : Int32,
+) -> Unit {
+  self.trailer_state.update(
+    output.unsafe_reinterpret_as_bytes()[output_offset:output_offset + end],
+  )
 }
 
 ///|
@@ -472,7 +474,7 @@ fn Decoder::finish_stored_header(
   is_final~ : Bool,
 ) -> Unit raise {
   let start = input.index
-  guard input.input[start:] is [u16le(len), u16le(nlen), ..]
+  guard! input.input[start:] is [u16le(len), u16le(nlen), ..]
   guard (len ^ nlen) == 0xffff else {
     raise InvalidBlock("stored block length checksum mismatch")
   }
@@ -499,14 +501,14 @@ fn DecodeInput::read_aligned_byte(self : DecodeInput) -> Byte {
     self.bit_count -= 8
     byte
   } else {
-    let byte = self.input[self.index]
+    let byte = self.input.unsafe_get(self.index)
     self.index += 1
     byte
   }
 }
 
 ///|
-fn DecodeInput::read_aligned_uint32_le(self : DecodeInput) -> UInt {
+fn DecodeInput::read_aligned_uint32_le(self : DecodeInput) -> UInt32 {
   let b0 = self.read_aligned_byte()
   let b1 = self.read_aligned_byte()
   let b2 = self.read_aligned_byte()
@@ -534,29 +536,22 @@ fn Decoder::finish_trailer(self : Decoder, input : DecodeInput) -> Unit raise {
 }
 
 ///|
-fn DecodeInput::ensure_bits(
-  self : DecodeInput,
-  count : Int,
-  allow_eof~ : Bool,
-) -> (Int, Bool) raise {
+fn DecodeInput::ensure_bits(self : DecodeInput, count : Int32) -> Bool {
   while self.bit_count < count {
     if self.index >= self.end {
-      guard allow_eof else {
-        raise InvalidBlock("unexpected EOF in compressed data")
-      }
-      return (self.index, false)
+      return false
     }
     self.bit_buffer = self.bit_buffer |
-      (self.input[self.index].to_uint() << self.bit_count)
+      (self.input.unsafe_get(self.index).to_uint() << self.bit_count)
     self.bit_count += 8
     self.index += 1
   }
-  (self.index, true)
+  true
 }
 
 ///|
-fn DecodeInput::read_bits(self : DecodeInput, count : Int) -> UInt raise {
-  guard self.ensure_bits(count, allow_eof=true) is (_, true) else {
+fn DecodeInput::read_bits(self : DecodeInput, count : Int32) -> UInt32 raise {
+  guard self.ensure_bits(count) else {
     raise NeedMoreInput("unexpected EOF in compressed data")
   }
   let mask = if count == 32 { 0xffffffffU } else { (1U << count) - 1U }
@@ -592,10 +587,10 @@ fn Decoder::start_next_block(self : Decoder, input : DecodeInput) -> Unit raise 
 fn Decoder::continue_copy(
   self : Decoder,
   output : FixedArray[Byte],
-  output_offset : Int,
-  produced : Int,
-  output_len : Int,
-) -> Int raise {
+  output_offset : Int32,
+  produced : Int32,
+  output_len : Int32,
+) -> Int32 raise {
   ignore(self.history_index(self.copy_distance))
   let max_len = @cmp.minimum(
     Decoder::available_output(output_len, produced),
@@ -607,23 +602,18 @@ fn Decoder::continue_copy(
       @cmp.minimum(max_len - written, self.copy_remaining),
       @cmp.minimum(self.copy_distance, 32768 - src_index),
     )
-    self.history.blit_to(
-      output,
-      src_offset=src_index,
-      dst_offset=output_offset + produced + written,
-      len=chunk,
+    // `src_index` and `chunk` are capped to the history ring, while the
+    // destination is capped to the caller's available output.
+    output.unsafe_blit(
+      output_offset + produced + written,
+      self.history,
+      src_index,
+      chunk,
     )
     self.append_history_bytes(output, output_offset + produced + written, chunk)
     self.copy_remaining -= chunk
     continue written + chunk
   } nobreak {
-    if written > 0 {
-      self.trailer_state.update(
-        output.unsafe_reinterpret_as_bytes()[output_offset + produced:output_offset +
-        produced +
-        written],
-      )
-    }
     if self.copy_remaining == 0 {
       self.copy_distance = 0
     }
@@ -635,11 +625,13 @@ fn Decoder::continue_copy(
 fn DecodeInput::decode_symbol(
   self : DecodeInput,
   tree : HuffmanTree,
-) -> Int raise {
+) -> Int32 raise {
   for ;; {
-    let (_, has_more) = self.ensure_bits(tree.max_bits, allow_eof=true)
+    let has_more = self.ensure_bits(tree.max_bits)
     let lookup = (self.bit_buffer & ((1U << tree.max_bits) - 1U)).reinterpret_as_int()
-    let packed = tree.table[lookup]
+    // `table` has exactly `1 << max_bits` entries and `lookup` is masked to
+    // that range.
+    let packed = tree.table.unsafe_get(lookup)
     let bit_len = packed & 0x1f
     if bit_len > 0 && bit_len <= self.bit_count {
       self.bit_buffer = self.bit_buffer >> bit_len
@@ -656,31 +648,36 @@ fn DecodeInput::decode_symbol(
 }
 
 ///|
-fn DecodeInput::read_length(self : DecodeInput, symbol : Int) -> Int raise {
+fn DecodeInput::read_length(self : DecodeInput, symbol : Int32) -> Int32 raise {
   let index = symbol - 257
   guard index >= 0 && index < length_bases.length() else {
     raise InvalidBlock("invalid literal/length code")
   }
-  let extra_bits = length_extras[index]
+  // The range guard above covers both parallel length tables.
+  let extra_bits = length_extras.unsafe_get(index)
   if extra_bits == 0 {
-    length_bases[index]
+    length_bases.unsafe_get(index)
   } else {
     let extra = self.read_bits(extra_bits)
-    length_bases[index] + extra.reinterpret_as_int()
+    length_bases.unsafe_get(index) + extra.reinterpret_as_int()
   }
 }
 
 ///|
-fn DecodeInput::read_distance(self : DecodeInput, symbol : Int) -> Int raise {
+fn DecodeInput::read_distance(
+  self : DecodeInput,
+  symbol : Int32,
+) -> Int32 raise {
   guard symbol >= 0 && symbol < distance_bases.length() else {
     raise InvalidBlock("invalid distance code")
   }
-  let extra_bits = distance_extras[symbol]
+  // The range guard above covers both parallel distance tables.
+  let extra_bits = distance_extras.unsafe_get(symbol)
   if extra_bits == 0 {
-    distance_bases[symbol]
+    distance_bases.unsafe_get(symbol)
   } else {
     let extra = self.read_bits(extra_bits)
-    distance_bases[symbol] + extra.reinterpret_as_int()
+    distance_bases.unsafe_get(symbol) + extra.reinterpret_as_int()
   }
 }
 
@@ -694,7 +691,7 @@ fn Decoder::decode_huffman_step(
 ) -> Unit raise {
   let symbol = input.decode_symbol(literal_tree)
   match symbol {
-    0..=255 => {
+    0..<=255 => {
       self.copy_remaining = -symbol - 1
       self.copy_distance = 0
       input.commit(self)
@@ -724,12 +721,12 @@ fn Decoder::read_stored_from_input(
   self : Decoder,
   input : DecodeInput,
   is_final~ : Bool,
-  remaining~ : Int,
+  remaining~ : Int32,
   output : FixedArray[Byte],
-  output_offset : Int,
-  produced : Int,
-  output_len : Int,
-) -> Int {
+  output_offset : Int32,
+  produced : Int32,
+  output_len : Int32,
+) -> Int32 {
   let len = @cmp.minimum(
     @cmp.minimum(Decoder::available_output(output_len, produced), remaining),
     input.end - input.index,
@@ -742,11 +739,6 @@ fn Decoder::read_stored_from_input(
     len,
   )
   self.append_history_bytes(output, output_offset + produced, len)
-  self.trailer_state.update(
-    output.unsafe_reinterpret_as_bytes()[output_offset + produced:output_offset +
-    produced +
-    len],
-  )
   let remaining = remaining - len
   if remaining == 0 {
     if is_final {
@@ -775,11 +767,11 @@ fn Decoder::write_direct(
   self : Decoder,
   input : Bytes,
   output : FixedArray[Byte],
-  input_offset? : Int = 0,
-  input_len? : Int = input.length() - input_offset,
-  output_offset? : Int = 0,
-  output_len? : Int = output.length() - output_offset,
-) -> (Int, Int) raise {
+  input_offset~ : Int32 = 0,
+  input_len~ : Int32 = input.length() - input_offset,
+  output_offset~ : Int32 = 0,
+  output_len~ : Int32 = output.length() - output_offset,
+) -> (Int32, Int32) raise {
   let input_state = DecodeInput::new(
     input,
     input_offset,
@@ -816,7 +808,7 @@ fn Decoder::write_direct(
         hdist~,
         hclen~,
         index=length_index,
-        code_lengths~
+        code_lengths~,
       ) => {
         if input_state.end - input_state.index < self.raw_minimum_input_size() {
           break
@@ -842,7 +834,7 @@ fn Decoder::write_direct(
         code_tree~,
         index=length_index,
         previous~,
-        lengths~
+        lengths~,
       ) => {
         let index = input_state.index
         self.decode_dynamic_length_step(
@@ -931,10 +923,11 @@ fn Decoder::write_direct(
         if input_state.end - input_state.index < self.raw_minimum_input_size() {
           break
         }
-        self.finish_trailer(input_state)
-        if self.mode is Trailer || input_state.index >= input_state.end {
-          break
+        if produced > 0 {
+          self.update_trailer_output(output, output_offset, produced)
         }
+        self.finish_trailer(input_state)
+        return (input_state.index - input_offset, produced)
       }
       Finished => break
       Blocks => {
@@ -944,6 +937,9 @@ fn Decoder::write_direct(
         self.start_next_block(input_state)
       }
     }
+  }
+  if produced > 0 {
+    self.update_trailer_output(output, output_offset, produced)
   }
   (input_state.index - input_offset, produced)
 }
@@ -961,11 +957,15 @@ pub fn Decoder::write(
   self : Decoder,
   input : Bytes,
   output : FixedArray[Byte],
-  input_offset? : Int = 0,
-  input_len? : Int = input.length() - input_offset,
-  output_offset? : Int = 0,
-  output_len? : Int = output.length() - output_offset,
-) -> (Int, Int) raise {
+  input_offset~ : Int32 = 0,
+  input_len~ : Int32 = input.length() - input_offset,
+  output_offset~ : Int32 = 0,
+  output_len~ : Int32 = output.length() - output_offset,
+) -> (Int32, Int32) raise {
+  guard! input_offset >= 0 && input_offset <= input.length()
+  guard! input_len >= 0 && input_len <= input.length() - input_offset
+  guard! output_offset >= 0 && output_offset <= output.length()
+  guard! output_len >= 0 && output_len <= output.length() - output_offset
   if self.pending_len == 0 {
     return self.write_direct(
       input,

@@ -15,7 +15,7 @@ This module provides RFC 6455 compilant WebSocket client & server support for `m
 // and reply clients with whatever they send.
 
 ///|
-#cfg(target="native")
+#cfg(any(target="native", target="wasm"))
 async fn websocket_echo_server(addr : @socket.Addr) -> Unit {
   let server = @http.Server(addr)
   // WebSocket server are built on top of a HTTP server.
@@ -50,16 +50,18 @@ async fn websocket_echo_server(addr : @socket.Addr) -> Unit {
 ### WebSocket client
 ```moonbit check
 ///|
-#cfg(target="native")
+#cfg(any(target="native", target="wasm"))
 async test "WebSocket client example" {
   @async.with_task_group(group => {
     let port = 42080
     let addr = @socket.Addr::parse("127.0.0.1:\{port}")
     group.spawn_bg(no_wait=true, () => websocket_echo_server(addr))
 
+    @async.sleep(100) // wait for the server to start
+
     // Create a new client via `@websocket.connect`.
     // TLs encrypted WebSocket tunnel can be created via `wss://` URL.
-    let ws = @websocket.connect("ws://localhost:\{port}/ws")
+    let ws = @websocket.connect("ws://127.0.0.1:\{port}/ws")
     defer ws.close()
     // convenient helper for sending small text message
     ws.send_text("abcd")
@@ -124,6 +126,7 @@ WebSocket close code.
 
 ```moonbit no-check
 ///|
+#derive(Debug, Eq)
 pub(all) enum CloseCode {
   Normal // 1000
   GoingAway // 1001
@@ -136,7 +139,7 @@ pub(all) enum CloseCode {
   MissingExtension // 1010
   InternalError // 1011
   Other(UInt16)
-} derive(Debug, Eq)
+}
 ```
 
 ### Error Types
@@ -144,11 +147,12 @@ pub(all) enum CloseCode {
 #### `WebSocketError`
 ```moonbit no-check
 ///|
+#derive(Debug)
 suberror WebSocketError {
   // Connection was closed with specific code.
   // with an optional message for close reason.
   ConnectionClosed(CloseCode, String?)
   InvalidHandshake(String) // Handshake failed with detailed reason
   ProtocolError // Malformed frame
-} derive(Debug)
+}
 ```

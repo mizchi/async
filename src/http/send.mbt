@@ -15,7 +15,8 @@
 ///|
 priv enum SenderMode {
   SendingHeader
-  WaitingBody
+  WaitingRequestBody
+  WaitingResponseBody
   SendingBody
   SendingFixed(mut remaining~ : Int64)
   PassThrough
@@ -27,45 +28,107 @@ priv struct Sender {
   writer : &@io.Writer
   mut mode : SenderMode
   mut send_buf : FixedArray[Byte]
-  mut send_len : Int
+  mut send_len : Int32
   headers : Bytes
+  host : Bytes?
+  user_agent : Bytes?
   has_accept_encoding : Bool
-  mut should_have_empty_body : Bool
 }
 
 ///|
-let forbidden_headers : Set[String] = Set::from_array([
-  "content-length", "transfer-encoding",
+let forbidden_headers : Set[CaseInsensitiveString] = Set::from_array([
+  "Host", "User-Agent", "Content-Length", "Transfer-Encoding",
 ])
 
 ///|
-fn[W : @io.Writer] Sender::new(
+fn sanitize_header_value(s : StringView) -> StringView {
+  for c in s.code_units(); crlf_count = 0 {
+    if c is ('\r' | '\n') {
+      continue crlf_count + 1
+    }
+  } nobreak {
+    guard crlf_count > 0 else {
+      // fast path: no CRLF detected, return immediately
+      s
+    }
+    let buf = StringBuilder(capacity=s.length() - crlf_count)
+    for c in s {
+      match c {
+        '\r' | '\n' => ()
+        c => buf.write_char(c)
+      }
+    }
+    buf.to_string()
+  }
+}
+
+///|
+fn[W : @io.Writer] Sender::client(
   w : W,
-  headers? : Map[String, String] = {},
+  host~ : StringView,
+  user_agent~ : String = "moonbit-http-client/1.1",
+  headers~ : Headers = Map([]),
 ) -> Sender {
-  let header_text = @buffer.new()
+  let header_text = Buffer()
   let mut has_accept_encoding = false
   for k, v in headers {
-    let k_lower = k.to_lower()
-    if !forbidden_headers.contains(k_lower) {
-      if k_lower is "accept-encoding" {
+    if !is_valid_http_header_field_name(k.0) {
+      continue
+    }
+    if !forbidden_headers.contains(k) {
+      if k == "Accept-Encoding" {
         has_accept_encoding = true
       }
       header_text
-      ..write_string_utf8(k)
-      ..write_bytes(b": ")
-      ..write_string_utf8(v)
-      .write_bytes(b"\r\n")
+      ..write_string_utf8(k.0)
+      ..write_bytesview(b": ")
+      ..write_string_utf8(sanitize_header_value(v))
+      .write_bytesview(b"\r\n")
     }
   }
   {
     writer: w,
     mode: SendingHeader,
-    send_buf: FixedArray::make(1024, 0),
+    // Currently we reserve 3 bytes for chunk length,
+    // so 4K is the largest possible buffer size
+    send_buf: FixedArray::make(4096, 0),
     send_len: 0,
     headers: header_text.contents(),
+    host: Some(host |> sanitize_header_value |> @utf8.encode),
+    user_agent: Some(user_agent |> sanitize_header_value |> @utf8.encode),
     has_accept_encoding,
-    should_have_empty_body: false,
+  }
+}
+
+///|
+fn[W : @io.Writer] Sender::server(
+  w : W,
+  headers~ : Headers = Map([]),
+) -> Sender {
+  let header_text = Buffer()
+  for k, v in headers {
+    if !is_valid_http_header_field_name(k.0) {
+      continue
+    }
+    if !forbidden_headers.contains(k) {
+      header_text
+      ..write_string_utf8(k.0)
+      ..write_bytesview(b": ")
+      ..write_string_utf8(sanitize_header_value(v))
+      .write_bytesview(b"\r\n")
+    }
+  }
+  {
+    writer: w,
+    mode: SendingHeader,
+    // Currently we reserve 3 bytes for chunk length,
+    // so 4K is the largest possible buffer size
+    send_buf: FixedArray::make(4096, 0),
+    send_len: 0,
+    headers: header_text.contents(),
+    host: None,
+    user_agent: None,
+    has_accept_encoding: false,
   }
 }
 
@@ -86,10 +149,11 @@ const NON_EMPTY_MESSAGE_HEADER_END : Bytes = b"Transfer-Encoding: chunked\r\n\r\
 const EMPTY_MESSAGE_HEADER_END : Bytes = b"Content-Length: 0\r\n\r\n"
 
 ///|
-pub suberror IncorrectBodyLength derive(Debug, ToJson)
+#derive(Debug, ToJson)
+pub suberror IncorrectBodyLength
 
 ///|
-impl @io.Writer for Sender with write_once(self, buf, offset~, len~) {
+impl @io.Writer for Sender with fn write_once(self, buf, offset~, len~) {
   match self.mode {
     SendingHeader => {
       if self.send_len >= self.send_buf.length() {
@@ -102,16 +166,18 @@ impl @io.Writer for Sender with write_once(self, buf, offset~, len~) {
     }
     SendingFixed(remaining~) as mode => {
       guard len.to_int64() <= remaining else { raise IncorrectBodyLength }
-      if self.send_len >= self.send_buf.length() {
+      let written = if self.send_len + len > self.send_buf.length() {
         self.flush()
+        self.writer.write_once(buf, offset~, len~)
+      } else {
+        self.send_buf.blit_from_bytes(self.send_len, buf, offset, len)
+        self.send_len += len
+        len
       }
-      let len = @cmp.minimum(self.send_buf.length() - self.send_len, len)
-      self.send_buf.blit_from_bytes(self.send_len, buf, offset, len)
-      self.send_len += len
-      mode.remaining -= len.to_int64()
-      len
+      mode.remaining -= written.to_int64()
+      written
     }
-    WaitingBody => {
+    WaitingRequestBody | WaitingResponseBody => {
       if self.send_len + NON_EMPTY_MESSAGE_HEADER_END.length() >
         self.send_buf.length() {
         self.flush()
@@ -153,7 +219,7 @@ impl @io.Writer for Sender with write_once(self, buf, offset~, len~) {
 }
 
 ///|
-impl @io.Writer for Sender with write_reader(self, reader) {
+impl @io.Writer for Sender with fn write_reader(self, reader) {
   match self.mode {
     SendingHeader =>
       for ;; {
@@ -183,7 +249,7 @@ impl @io.Writer for Sender with write_reader(self, reader) {
         self.flush()
         continue remaining
       }
-    WaitingBody => {
+    WaitingRequestBody | WaitingResponseBody => {
       if self.send_len + NON_EMPTY_MESSAGE_HEADER_END.length() >
         self.send_buf.length() {
         self.flush()
@@ -223,17 +289,24 @@ impl @io.Writer for Sender with write_reader(self, reader) {
 }
 
 ///|
+extend Sender with @io.Writer::{write_once, write, write_reader}
+
+///|
 async fn Sender::end_body(self : Sender) -> Unit {
   match self.mode {
     SendingHeader | PassThrough =>
       abort("`end_body()` called outside a HTTP message")
     SendingFixed(remaining=0) => self.flush()
     SendingFixed(_) => raise IncorrectBodyLength
-    WaitingBody if self.should_have_empty_body => {
+    WaitingRequestBody => {
+      // Request body are empty by default, no need to emit body related headers
       self.mode = SendingHeader
       self..write(b"\r\n").flush()
     }
-    WaitingBody =>
+    WaitingResponseBody =>
+      // Response body are close-delimited by default,
+      // so we always emit message related headers,
+      // except for special cases such as response to `HEAD` request.
       if self.send_len + EMPTY_MESSAGE_HEADER_END.length() >
         self.send_buf.length() {
         self.flush()
@@ -258,26 +331,27 @@ async fn Sender::end_body(self : Sender) -> Unit {
         self.flush()
       }
   }
-  self.should_have_empty_body = false
   self.mode = SendingHeader
 }
 
 ///|
-async fn Sender::send_headers(
-  self : Sender,
-  headers : Map[String, String],
-) -> Int64? {
+async fn Sender::send_headers(self : Sender, headers : Headers) -> Int64? {
   let mut content_length = None
-  for pair in headers.to_array() {
-    let (k, v) = pair
-    let k_lower = k.to_lower()
-    if k_lower is "content-length" {
-      let len = @string.parse_int64(v.trim(), base=10)
-      content_length = Some(len)
-    } else if forbidden_headers.contains(k_lower) {
+  for k, v in headers {
+    if !is_valid_http_header_field_name(k.0) {
       continue
     }
-    self..write(k)..write(b": ")..write(v).write(b"\r\n")
+    if k == "Content-Length" {
+      let len = @string.parse_int64(v.trim(), radix=10)
+      content_length = Some(len)
+    } else if forbidden_headers.contains(k) {
+      continue
+    }
+    self
+    ..write(k.0)
+    ..write(b": ")
+    ..write(sanitize_header_value(v))
+    .write(b"\r\n")
   }
   content_length
 }
@@ -288,10 +362,9 @@ async fn Sender::send_request(
   self : Sender,
   meth : RequestMethod,
   path : StringView,
-  extra_headers~ : Map[String, String],
+  extra_headers~ : Headers,
 ) -> Bool {
-  guard self.mode is SendingHeader
-  self.should_have_empty_body = meth is (Get | Head | Delete | Trace)
+  guard! self.mode is SendingHeader
   match meth {
     Get => self.write(b"GET ")
     Head => self.write(b"HEAD ")
@@ -308,9 +381,21 @@ async fn Sender::send_request(
     ..write(b" HTTP/1.1\r\n")
     ..write(self.headers)
     .send_headers(extra_headers)
+  if meth is Connect {
+    self..write(b"Host: ")..write(path).write(b"\r\n")
+  } else if self.host is Some(host) {
+    self..write(b"Host: ")..write(host).write(b"\r\n")
+  }
+  if extra_headers.get("User-Agent") is Some(user_agent) {
+    self
+    ..write(b"User-Agent: ")
+    ..write(sanitize_header_value(user_agent))
+    .write(b"\r\n")
+  } else if self.user_agent is Some(user_agent) {
+    self..write(b"User-Agent: ")..write(user_agent).write(b"\r\n")
+  }
   let auto_decompress = !self.has_accept_encoding &&
-    extra_headers.keys().find_first(k => k.to_lower() is "accept-encoding")
-    is None
+    !extra_headers.contains("Accept-Encoding")
   if auto_decompress {
     self.write(b"Accept-Encoding: gzip,identity\r\n")
   }
@@ -318,7 +403,7 @@ async fn Sender::send_request(
     self.write(b"\r\n")
     self.mode = SendingFixed(remaining=len)
   } else {
-    self.mode = WaitingBody
+    self.mode = WaitingRequestBody
   }
   auto_decompress
 }
@@ -326,23 +411,18 @@ async fn Sender::send_request(
 ///|
 async fn Sender::send_response(
   self : Sender,
-  code : Int,
+  code : Int32,
   reason : String,
-  extra_headers~ : Map[String, String],
+  extra_headers~ : Headers,
   cookies~ : Array[Cookie],
   request_method~ : RequestMethod,
 ) -> Unit {
-  guard self.mode is SendingHeader
-  match request_method {
-    Head => self.should_have_empty_body = true
-    Connect => self.should_have_empty_body = code is (100..<300 | 304)
-    _ => self.should_have_empty_body = code is (100..<200 | 204 | 205 | 304)
-  }
+  guard! self.mode is SendingHeader
   let content_length = self
     ..write(b"HTTP/1.1 ")
     ..write(encode_int(code, base=10))
     ..write(b" ")
-    ..write(reason)
+    ..write(sanitize_header_value(reason))
     ..write(b"\r\n")
     ..write(self.headers)
     .send_headers(extra_headers)
@@ -351,11 +431,14 @@ async fn Sender::send_response(
     cookie.write_to(self)
     self.write(b"\r\n")
   }
-  if content_length is Some(len) {
+  if should_not_have_body(Some(request_method), code) {
+    self.write("\r\n")
+    self.mode = SendingFixed(remaining=0)
+  } else if content_length is Some(len) {
     self.write(b"\r\n")
     self.mode = SendingFixed(remaining=len)
   } else {
-    self.mode = WaitingBody
+    self.mode = WaitingResponseBody
   }
 }
 

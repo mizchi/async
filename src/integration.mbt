@@ -16,28 +16,30 @@
 /// This function is used for integration of `moonbitlang/async`
 /// into the MoonBit toolchain, do not call directly.
 #coverage.skip
-#cfg(target="native")
+#cfg(not(target="wasm-gc"))
 #doc(hidden)
-pub fn run_async_main(main : async () -> Unit) -> Unit {
-  @event_loop.with_event_loop(() => main()) catch {
-    @event_loop.KilledBySignal(signal) => exit(128 + signal)
-    err => {
-      // TODO: output the error to stderr
-      println(err)
-      exit(1)
-    }
-  }
-}
+pub using @core_async {run_async_main}
 
 ///|
+/// Set a custom event loop implementation
+/// instead of using `moonbitlang/async`'s default one.
+/// If a user-provided event loop is present,
+/// `moonbitlang/async` will spawn its own loop in a dedicated thread
+/// to integrate with the user-provided loop.
+///
+/// For what a custom event loop should provide,
+/// see `@external_loop_integration.ExternalEventLoop`.
+///
+/// `set_external_event_loop` MUST be invoked before `moonbitlang/async`
+/// actually starts the event loop, for example inside `fn init`.
+/// It is possible to invoke `set_external_event_loop` inside `async fn main` as well.
+/// But in this case, it must be invoked before running any actual async code.
+/// For example, a CLI program may invoke `set_external_event_loop` in `async fn main`
+/// after processing command line arguments and (synchronous) event loop initialization.
+///
+/// When using an external event loop, all MoonBit code are still run in the main thread.
+/// `moonbitlang/async` will only spawn its waiting part in a dedicated thread.
+/// As a consequence, even if an external event loop is used,
+/// `moonbitlang/async` may still modify state of the main thread, such as changing signal mask.
 #cfg(target="native")
-extern "C" fn exit(code : Int) = "exit"
-
-///|
-#coverage.skip
-#cfg(target="js")
-#doc(hidden)
-pub fn run_async_main(main : async () -> Unit) -> Unit {
-  let _ = @coroutine.spawn(main)
-  @event_loop.reschedule()
-}
+pub using @event_loop {set_external_event_loop}

@@ -13,6 +13,18 @@
 // limitations under the License.
 
 ///|
+/// The operating system that the program is currently running on.
+/// For Wasm backend, the actual operating system can only be known at runtime,
+/// because the same Wasm binary may be run on different operating systems,
+/// hence `platform` is not a compile-time constant.
+/// Program supporting Wasm backend should always use `platform`
+/// instead of `#cfg` to detect current operating system.
+///
+/// Currently supported operating systems: `Linux`, `MacOS`, `Windows`.
+#cfg(any(target="native", target="wasm"))
+pub using @event_loop {platform}
+
+///|
 /// Pause current task and give other tasks chance to execute.
 /// When performing long running pure computation (i.e. no IO involved),
 /// `pause` can be used to avoid starving other tasks.
@@ -29,19 +41,47 @@ pub using @coroutine {pause}
 pub using @coroutine {is_being_cancelled}
 
 ///|
-/// `is_cancellation_error(err)` return `true`
-/// if `err` is the special error used to represent cancellation internally.
-///
-/// Note that `is_cancellation_error` may not be accurate:
-/// async code may fail and raise other error during cancellation handling,
-/// in this case the error may be replaced by something else.
-/// For accurate detection of cancellation, use `is_being_cancelled` instead.
-pub fn is_cancellation_error(error : Error) -> Bool {
-  error is @coroutine.Cancelled
+#deprecated("`catch` can no longer capture cancellation, and cancellation is no longer represented as an error, so `is_cancellation_error` is now meaningless. Use `handle_cancellation` or `is_being_cancelled` instead.")
+pub fn is_cancellation_error(_ : Error) -> Bool {
+  false
 }
 
 ///|
-pub suberror TimeoutError derive(Debug, ToJson)
+/// `handle_cancellation(f)` runs the asynchronous function `f`.
+/// The result of `handle_cancellation(f)` is:
+///
+/// - `Some(result)`, if `f` returns `result`
+/// - `None`, if `f` is cancelled normally
+/// - `raise err`, if `f` raises `err`
+///
+/// `handle_cancellation` can be used to react to cancellation,
+/// but it cannot be used to revert cancellation.
+/// When `handle_cancellation` returns `None`, subsequent unprotected `async` operations
+/// will still get cancelled immediately.
+/// To truly protect a piece of code from cancellation, use `protect_from_cancel` instead.
+pub using @coroutine {handle_cancellation}
+
+///|
+/// `with_cancellation_handler(f, handler~)` runs the asynchronous function `f`.
+/// If `f` is cancelled and does not produce a result, `handler` will be invoked.
+/// If `f` succeed or fail with a fatal error, the result of `f` will be returned as-is.
+#deprecated("use `handle_cancellation` instead")
+pub async fn[X] with_cancellation_handler(
+  f : async () -> X,
+  handler~ : async () -> Unit,
+) -> X {
+  match handle_cancellation(f) {
+    None => {
+      handler()
+      @coroutine.raise_cancellation_signal()
+    }
+    Some(ret) => ret
+  }
+}
+
+///|
+#derive(Debug, ToJson)
+pub suberror TimeoutError
 
 ///|
 /// `with_timeout(timeout, f)` run the async function `f`.
@@ -55,9 +95,9 @@ pub suberror TimeoutError derive(Debug, ToJson)
 ///   `with_timeout` will fail with `TimeoutError`,
 ///   or the value of `error`, if explicitly specified.
 pub async fn[X] with_timeout(
-  time : Int,
+  time : Int32,
   f : async () -> X,
-  error? : Error = TimeoutError,
+  error~ : Error = TimeoutError,
 ) -> X {
   with_task_group() <| group => {
     group.spawn_bg(no_wait=true) <| () => {
@@ -78,7 +118,7 @@ pub async fn[X] with_timeout(
 ///
 /// - If `f` is still running after `timeout` milliseconds,
 /// ` with_timeout_opt` will return `None` immediately, and `f` will be cancelled.
-pub async fn[X] with_timeout_opt(time : Int, f : async () -> X) -> X? {
+pub async fn[X] with_timeout_opt(time : Int32, f : async () -> X) -> X? {
   with_task_group() <| group => {
     group.spawn_bg(no_wait=true) <| () => {
       sleep(time)
@@ -95,11 +135,10 @@ pub async fn[X] with_timeout_opt(time : Int, f : async () -> X) -> X? {
 /// Things waiting for current task, such as the task group,
 /// will also wait until `f` finish.
 ///
-/// If `resume_on_cancel` is `false` (`false` by default),
-/// cancellation will be delayed until `f` returns.
-/// If `resume_on_cancel` is `true`, the program will resume normally
-/// after `f` returns, even if current task is cancelled.
-/// The next unprotected async operation will still get cancelled, though.
+/// The program will resume normally after `f` returns,
+/// even if current task is cancelled.
+/// The task will remain in cancelled state, though.
+/// So the next unprotected async operation will get cancelled immediately.
 ///
 /// This function should be use with extra care and only when absolutely necessary,
 /// because it will break other abstraction such as `with_timeout`.
@@ -113,9 +152,26 @@ pub using @coroutine {protect_from_cancel}
 /// `now` can be used to measure elapsed time, such as benchmarking,
 /// but the meaning of the absolute time value returned by `now`
 /// is undefined, and should not be depended on.
-pub fn now() -> Int64 {
-  @time.ms_since_epoch()
-}
+pub using @core_async {now}
+
+///|
+/// When `moonbitlang/async` detects a a deadlock situation
+/// (i.e. all remaining tasks are mutually blocked on each other,
+/// no one is waiting for any timer or IO),
+/// the runtime automatically panic and report error to `stderr`
+/// to avoid stucking forever.
+///
+/// This behavior can be altered by `set_deadlock_handler`.
+/// The handler will receive the source location of remaining tasks as input,
+/// the user may choose to output log via a file or other means and panic,
+/// or simply ignore the deadlock situation by setting a custom callback.
+///
+/// If the deadlock handler return normally without aborting the program,
+/// the runtime will ignore the deadlock and continue execution,
+/// disabling deadlock detection in effect.
+/// Note that the program will likely hang forever in this case.
+#cfg(any(target="native", target="wasm"))
+pub using @event_loop {set_deadlock_handler}
 
 ///|
 pub using @aqueue {type Queue}
@@ -140,8 +196,8 @@ pub type CondVar = @cond_var.Cond
 ///   the delay will be multiplied by `factor`, but will never exceed `maximum`.
 pub(all) enum RetryMethod {
   Immediate
-  FixedDelay(Int)
-  ExponentialDelay(initial~ : Int, factor~ : Double, maximum~ : Int)
+  FixedDelay(Int32)
+  ExponentialDelay(initial~ : Int32, factor~ : Double, maximum~ : Int32)
 }
 
 ///|
@@ -165,7 +221,7 @@ pub(all) enum RetryMethod {
 // labelled argument `retry` of `spawn_loop`.
 async fn[X] moonbitlang_async_retry(
   strategy : RetryMethod,
-  max_retry? : Int,
+  max_retry? : Int32,
   fatal_error? : (Error) -> Bool,
   f : async () -> X,
 ) -> X {
@@ -221,7 +277,7 @@ async fn[X] moonbitlang_async_retry(
 /// If not specified, all tasks run at once.
 pub async fn[X] all(
   tasks : ArrayView[async () -> X],
-  max_concurrent? : Int,
+  max_concurrent? : Int32,
 ) -> Array[X] {
   let semaphore = if max_concurrent is Some(p) {
     Some(Semaphore(p))
@@ -261,10 +317,11 @@ pub async fn[X] all(
 ///
 /// `any` requires at least one task and will fail if the array is empty.
 #callsite(autofill(loc))
+#warnings("-fragile_catch_all")
 pub async fn[X] any(
   tasks : ArrayView[async () -> X],
-  max_concurrent? : Int,
-  allow_failure? : Bool = false,
+  max_concurrent? : Int32,
+  allow_failure~ : Bool = false,
   loc~ : SourceLoc,
 ) -> X {
   let semaphore = if max_concurrent is Some(p) {

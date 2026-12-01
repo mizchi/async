@@ -34,14 +34,15 @@
 pub async fn spawn_orphan(
   cmd : StringView,
   args : ArrayView[String],
-  extra_env? : Map[String, String] = {},
-  inherit_env? : Bool = true,
+  extra_env~ : Map[String, String] = Map([]),
+  inherit_env~ : Bool = true,
   stdin? : &ProcessInput,
   stdout? : &ProcessOutput,
   stderr? : &ProcessOutput,
   cwd? : StringView,
-) -> Int {
-  raw_spawn(
+  no_console_window~ : Bool = false,
+) -> Int32 {
+  let proc = raw_spawn(
     cmd,
     args,
     extra_env~,
@@ -50,15 +51,19 @@ pub async fn spawn_orphan(
     stdout~,
     stderr~,
     cwd~,
+    no_console_window~,
     is_orphan=true,
     context="@process.spawn_orphan()",
-  ).pid()
+  )
+  defer proc.close()
+  proc.pid
 }
 
 ///|
 /// Wait for the process with specfic ID to terminate,
 /// and return the exit code of the process.
-pub async fn wait_pid(pid : Int) -> Int {
+/// If the process is killed by a signal, the result would be `-signal_number`.
+pub async fn wait_pid(pid : Int32) -> Int32 {
   let context = "@process.wait_pid()"
   let process = @event_loop.Process::from_pid(pid, context~)
   defer process.close()
@@ -73,6 +78,7 @@ pub async fn wait_pid(pid : Int) -> Int {
 /// `run` will block until the new process terminates,
 /// and returns the exit status of the process.
 /// To run the process in background, use `@async.spawn` or `@async.spawn_bg`.
+/// If the process is killed by a signal, the result would be `-signal_number`.
 ///
 /// If `inherit_env` is `true` (`true` by default),
 /// the new process will inherit environment variables of current process.
@@ -98,6 +104,13 @@ pub async fn wait_pid(pid : Int) -> Int {
 /// If `cwd` is present, the spawned command will be executed
 /// in the directory specified by `cwd`.
 ///
+/// When `no_console_window` is `true` (`false` by default),
+/// creation of a new console window will be disabled on Windows.
+/// By default a new console window may be created
+/// when the calling process is a GUI application
+/// and the child process is a conlose application.
+/// `no_console_window` has no effect on non-Windows platforms.
+///
 /// If current task is cancelled while blocking,
 /// `cancel_handler` will be used to automatically stop the process.
 /// `@process.run` will not return until the process terminates, even if cancelled.
@@ -110,14 +123,15 @@ pub async fn wait_pid(pid : Int) -> Int {
 pub async fn run(
   cmd : StringView,
   args : ArrayView[String],
-  extra_env? : Map[String, String] = {},
-  inherit_env? : Bool = true,
+  extra_env~ : Map[String, String] = Map([]),
+  inherit_env~ : Bool = true,
   stdin? : &ProcessInput,
   stdout? : &ProcessOutput,
   stderr? : &ProcessOutput,
   cwd? : StringView,
-  cancel_handler? : CancellationHandler = graceful_cancel(timeout=5000),
-) -> Int {
+  no_console_window~ : Bool = false,
+  cancel_handler~ : CancellationHandler = graceful_cancel(timeout=5000),
+) -> Int32 {
   let context = "@process.run()"
   let process = raw_spawn(
     cmd,
@@ -128,40 +142,46 @@ pub async fn run(
     stdout~,
     stderr~,
     cwd~,
+    no_console_window~,
     is_orphan=false,
     context~,
   )
   defer process.close()
-  let pid = process.pid()
-  process.wait_pid(context~) catch {
-    _ if @coroutine.is_being_cancelled() =>
-      @async.protect_from_cancel() <| () => {
+  let pid = process.pid
+  match @async.handle_cancellation(() => process.wait_pid(context~)) {
+    None => {
+      let ret = @async.protect_from_cancel() <| () => {
         @async.with_task_group() <| group => {
           group.spawn_bg(no_wait=true, () => cancel_handler(pid))
           process.wait_pid(context~)
         }
       }
-    err => raise err
+      @coroutine.check_cancellation()
+      ret
+    }
+    Some(ret) => ret
   }
 }
 
 ///|
 /// A handle to a spawned process
 pub struct Process {
-  pid : Int
-  priv result : @async.Task[Int]
+  pid : Int32
+  priv result : @async.Task[Int32]
 }
 
 ///|
 /// Wait for a process to terminate, return the exit code of the process
-pub async fn Process::wait(self : Process) -> Int {
+/// If the process is killed by a signal, the result would be `-signal_number`.
+pub async fn Process::wait(self : Process) -> Int32 {
   self.result.wait()
 }
 
 ///|
 /// If the process already terminated, return its exit code.
+/// If the process is killed by a signal, the result would be `-signal_number`.
 /// If the process is still running, return `None`.
-pub fn Process::try_wait(self : Process) -> Int? raise {
+pub fn Process::try_wait(self : Process) -> Int32? raise {
   self.result.try_wait()
 }
 
@@ -192,13 +212,14 @@ pub async fn[X] spawn(
   group : @async.TaskGroup[X],
   cmd : StringView,
   args : ArrayView[String],
-  extra_env? : Map[String, String] = {},
-  inherit_env? : Bool = true,
+  extra_env~ : Map[String, String] = Map([]),
+  inherit_env~ : Bool = true,
   stdin? : &ProcessInput,
   stdout? : &ProcessOutput,
   stderr? : &ProcessOutput,
   cwd? : StringView,
-  cancel_handler? : CancellationHandler = graceful_cancel(timeout=5000),
+  no_console_window~ : Bool = false,
+  cancel_handler~ : CancellationHandler = graceful_cancel(timeout=5000),
   no_wait? : Bool,
 ) -> Process {
   let context = "@process.spawn()"
@@ -211,24 +232,25 @@ pub async fn[X] spawn(
     stdout~,
     stderr~,
     cwd~,
+    no_console_window~,
     is_orphan=false,
     context~,
   )
-  let pid = process.pid()
+  let pid = process.pid
   let result = group.spawn(no_wait?, () => {
     defer process.close()
-    process.wait_pid(context~) catch {
-      _ if @coroutine.is_being_cancelled() =>
+    match @async.handle_cancellation(() => process.wait_pid(context~)) {
+      None =>
         @async.protect_from_cancel() <| () => {
           @async.with_task_group() <| group => {
             group.spawn_bg(no_wait=true, () => cancel_handler(pid))
             process.wait_pid(context~)
           }
         }
-      err => raise err
+      Some(ret) => ret
     }
   })
-  { pid, result }
+  { pid, result, }
 }
 
 ///|
@@ -239,17 +261,28 @@ pub async fn[X] spawn(
 pub async fn collect_stdout(
   cmd : StringView,
   args : ArrayView[String],
-  extra_env? : Map[String, String] = {},
-  inherit_env? : Bool = true,
+  extra_env~ : Map[String, String] = Map([]),
+  inherit_env~ : Bool = true,
   stdin? : &ProcessInput,
   stderr? : &ProcessOutput,
   cwd? : StringView,
-) -> (Int, &@io.Data) {
+  no_console_window? : Bool,
+) -> (Int32, &@io.Data) {
   let (r, w) = read_from_process()
   @async.with_task_group() <| group => {
     defer r.close()
     let exit_code = group.spawn(() => {
-      run(cmd, args, extra_env~, inherit_env~, stdin?, stdout=w, stderr?, cwd?)
+      run(
+        cmd,
+        args,
+        extra_env~,
+        inherit_env~,
+        stdin?,
+        stdout=w,
+        stderr?,
+        cwd?,
+        no_console_window?,
+      )
     })
     let output = r.read_all()
     (exit_code.wait(), output)
@@ -264,17 +297,28 @@ pub async fn collect_stdout(
 pub async fn collect_stderr(
   cmd : StringView,
   args : ArrayView[String],
-  extra_env? : Map[String, String] = {},
-  inherit_env? : Bool = true,
+  extra_env~ : Map[String, String] = Map([]),
+  inherit_env~ : Bool = true,
   stdin? : &ProcessInput,
   stdout? : &ProcessOutput,
   cwd? : StringView,
-) -> (Int, &@io.Data) {
+  no_console_window? : Bool,
+) -> (Int32, &@io.Data) {
   let (r, w) = read_from_process()
   @async.with_task_group() <| group => {
     defer r.close()
     let exit_code = group.spawn(() => {
-      run(cmd, args, extra_env~, inherit_env~, stdin?, stdout?, stderr=w, cwd?)
+      run(
+        cmd,
+        args,
+        extra_env~,
+        inherit_env~,
+        stdin?,
+        stdout?,
+        stderr=w,
+        cwd?,
+        no_console_window?,
+      )
     })
     let output = r.read_all()
     (exit_code.wait(), output)
@@ -290,11 +334,12 @@ pub async fn collect_stderr(
 pub async fn collect_output(
   cmd : StringView,
   args : ArrayView[String],
-  extra_env? : Map[String, String] = {},
-  inherit_env? : Bool = true,
+  extra_env~ : Map[String, String] = Map([]),
+  inherit_env~ : Bool = true,
   stdin? : &ProcessInput,
   cwd? : StringView,
-) -> (Int, &@io.Data, &@io.Data) {
+  no_console_window? : Bool,
+) -> (Int32, &@io.Data, &@io.Data) {
   let (r_out, w_out) = read_from_process()
   let (r_err, w_err) = read_from_process()
   @async.with_task_group() <| group => {
@@ -308,6 +353,7 @@ pub async fn collect_output(
         stdout=w_out,
         stderr=w_err,
         cwd?,
+        no_console_window?,
       )
     })
     let stdout = group.spawn(() => {
@@ -331,16 +377,27 @@ pub async fn collect_output(
 pub async fn collect_output_merged(
   cmd : StringView,
   args : Array[String],
-  extra_env? : Map[String, String] = {},
-  inherit_env? : Bool = true,
+  extra_env~ : Map[String, String] = Map([]),
+  inherit_env~ : Bool = true,
   stdin? : &ProcessInput,
   cwd? : StringView,
-) -> (Int, &@io.Data) {
+  no_console_window? : Bool,
+) -> (Int32, &@io.Data) {
   let (r, w) = read_from_process()
   @async.with_task_group() <| group => {
     defer r.close()
     let exit_code = group.spawn(() => {
-      run(cmd, args, extra_env~, inherit_env~, stdin?, stdout=w, stderr=w, cwd?)
+      run(
+        cmd,
+        args,
+        extra_env~,
+        inherit_env~,
+        stdin?,
+        stdout=w,
+        stderr=w,
+        cwd?,
+        no_console_window?,
+      )
     })
     let output = r.read_all()
     (exit_code.wait(), output)

@@ -16,23 +16,30 @@
 ///|
 async test "cancel process" {
   let test_prog = sleep_prog.wait()
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let (r, w) = @process.read_from_process()
     let task = root.spawn(() => {
       defer log.write_string("process terminates\n")
-      @process.run(test_prog, ["10000"], stdout=w)
+      @process.run(
+        test_prog,
+        ["10000", "-print-after-init", "started"],
+        stdout=w,
+      )
     })
-    root.spawn_bg() <| () => {
-      defer r.close()
-      while r.read_some() is Some(data) {
-        let data = @utf8.decode(data).replace_all(old="\r\n", new="\n")
-        log.write_string("from process: \{data}")
-      }
-    }
-    @async.sleep(500)
-    task.cancel()
+    defer r.close()
+    debug_inspect(
+      r.read_until("\n"),
+      content=(
+        #|Some("started")
+      ),
+    )
     log <+ "cancelling task running process\n"
+    task.cancel()
+    while r.read_some() is Some(data) {
+      let data = @utf8.decode(data).replace_all(old="\r\n", new="\n")
+      log <+ "from process: \{data}"
+    }
   }
   inspect(
     log.to_string(),
@@ -60,7 +67,7 @@ async test "cancel process timeout" {
     })
     let t_receive_graceful_termination = root.spawn(() => {
       defer r.close()
-      guard r.read_some() is Some(data)
+      guard! r.read_some() is Some(data)
       let data = @utf8.decode(data).trim_end(chars="\r\n")
       let t = @async.now()
       inspect(data, content="received termination signal")
@@ -69,7 +76,10 @@ async test "cancel process timeout" {
     @async.sleep(500)
     let t_cancel = @async.now()
     task.cancel()
-    debug_inspect(try? task.wait(), content="Err(Cancelled)")
+    debug_inspect(
+      @test_util.expect_error_async(() => task.wait()),
+      content="WaitedTaskAlreadyCancelled",
+    )
     let t_process_terminates = @async.now()
     let t1 = t_receive_graceful_termination.wait() - t_cancel
     let t2 = t_process_terminates - t_cancel
@@ -98,7 +108,10 @@ async test "cancel process hard" {
     @async.sleep(500)
     let t0 = @async.now()
     task.cancel()
-    debug_inspect(try? task.wait(), content="Err(Cancelled)")
+    debug_inspect(
+      @test_util.expect_error_async(() => task.wait()),
+      content="WaitedTaskAlreadyCancelled",
+    )
     let t1 = @async.now()
     inspect((t1 - t0) / 250, content="0")
   }
@@ -106,7 +119,7 @@ async test "cancel process hard" {
 
 ///|
 async test "orphan process" {
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let (r, w) = @process.read_from_process()
     let task = root.spawn(() => {

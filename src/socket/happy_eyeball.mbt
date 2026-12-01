@@ -26,12 +26,19 @@
 ///   an IPv6 connection will only be returned if no IPv4 address is available
 /// - if `protocol` is `OnlyV6`,
 ///   `connect_to_host` will fail if no IPv4 address is available
+#warnings("-fragile_catch_all")
 pub async fn Tcp::connect_to_host(
   host : StringView,
-  port~ : Int,
-  protocol? : IpProtocolPreference = NoPreference,
+  port~ : Int32,
+  protocol~ : IpProtocolPreference = NoPreference,
 ) -> Tcp {
   let context = "@socket.Tcp::connect_to_host()"
+  try Addr::parse_ip(host, port~, context~) catch {
+    InvalidAddr => ()
+    err => raise err
+  } noraise {
+    addr => return Tcp::connect(addr)
+  }
   let ai = match @event_loop.getaddrinfo(host, context~) {
     Ok(ai) => ai
     Err(msg) => raise ResolveHostnameError(msg)
@@ -57,7 +64,13 @@ pub async fn Tcp::connect_to_host(
               raise err
             }
           }
-          result = Some(conn)
+          // Multiple `connect` attempt may happen to complete simultaneously,
+          // Keep only one result and properly close the others in this case.
+          if result is None {
+            result = Some(conn)
+          } else {
+            conn.close()
+          }
           group.return_immediately(())
         }
         @async.sleep(250)
@@ -65,6 +78,10 @@ pub async fn Tcp::connect_to_host(
     }
   }
 
+  // It is possible that the whole `connect_to_host` call is cancelled,
+  // but a connection attempt succeeded just before the cancellation.
+  // We need to properly close the result in this case.
+  errdefer (if result is Some(conn) { conn.close() })
   match protocol {
     NoPreference | OnlyV4 | OnlyV6 => connect_with_protocol(protocol)
     FavorV4 => {

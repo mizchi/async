@@ -1,6 +1,5 @@
 import {
   "moonbitlang/core/argparse",
-  "moonbitlang/async",
   "moonbitlang/async/fs",
   "moonbitlang/async/io",
   "moonbitlang/async/stdio",
@@ -8,6 +7,4 @@ import {
 
 supported_targets = "+native"
 
-options(
-  "is-main": true,
-)
+pkgtype(kind: "executable")

@@ -13,290 +13,328 @@
 // limitations under the License.
 
 ///|
-let lock_file_prog : @async.Lazy[String] = @async.Lazy(() => {
-  let code = @process.run("moon", [
-    "-C", "src/process/test_programs", "build", "lock_file", "--debug",
-  ])
-  if code != 0 {
-    fail("failed to build test program `lock_file`: \{code}")
-  }
-  "src/process/test_programs/_build/native/debug/build/lock_file/lock_file.exe"
+let lock_file_prog : @async.Lazy[String] = Lazy(() => {
+  @test_util.build_test_program("lock_file")
 })
+
+///|
+#derive(Debug)
+enum LockEvent {
+  Acquire
+  Release
+}
 
 ///|
 async fn run_lock_file_prog(
   group : @async.TaskGroup[Unit],
   file : String,
   lock : @fs.Lock,
-  log : Array[String],
-  duration? : Int = 500,
-  prefix? : String = "",
-) -> Unit {
+) -> (@async.Queue[Unit], @async.Queue[LockEvent]) {
   let prog = lock_file_prog.wait()
-  let (r, w) = @process.read_from_process()
   let lock_kind = if lock is Exclusive { "-exclusive" } else { "-shared" }
-  let _ = @process.spawn(group, prog, stdout=w, [
-    file,
-    "-duration",
-    duration.to_string(),
-    lock_kind,
+  let (child_read, we_write) = @process.write_to_process()
+  group.add_defer(() => we_write.close())
+  let (we_read, child_write) = @process.read_from_process()
+  group.add_defer(() => we_read.close())
+  let _ = @process.spawn(group, prog, stdin=child_read, stdout=child_write, [
+    file, lock_kind,
   ])
-  group.spawn_bg() <| () => {
-    defer r.close()
-    while r.read_until("\n") is Some(line) {
-      log.push(prefix + line)
+  let input = @async.Queue(kind=Unbounded)
+  let queue = @async.Queue(kind=Unbounded)
+  group.spawn_bg(no_wait=true) <| () => {
+    while input.get() is _ {
+      we_write.write(b"step\n")
     }
   }
+  group.spawn_bg() <| () => {
+    while we_read.read_until("\n") is Some(line) {
+      match line {
+        "acquired lock" => queue.put(Acquire)
+        "released lock" => queue.put(Release)
+        msg => raise Failure("invalid output from lock file program: \{msg}")
+      }
+    }
+    queue.close()
+  }
+  (input, queue)
+}
+
+///|
+#callsite(autofill(loc))
+fn @fs.File::assert_can_lock(
+  file : @fs.File,
+  kind : @fs.Lock,
+  loc~ : SourceLoc,
+) -> Unit raise {
+  let result = file.try_lock(kind)
+  if result {
+    file.unlock()
+  }
+  assert_true(result, loc~)
+}
+
+///|
+#callsite(autofill(loc))
+fn @fs.File::assert_cannot_lock(
+  file : @fs.File,
+  kind : @fs.Lock,
+  loc~ : SourceLoc,
+) -> Unit raise {
+  let result = file.try_lock(kind)
+  if result {
+    file.unlock()
+  }
+  assert_false(result, loc~)
 }
 
 ///|
 async test "flock exclusive vs exclusive" {
-  let log = []
   let file_name = "_build/flock_ex_ex"
   @async.with_task_group() <| group => {
     let file = @fs.open(file_name, create_mode=CreateOrTruncate, mode=ReadWrite)
     defer file.close()
     group.add_defer(() => @fs.remove(file_name))
-    run_lock_file_prog(group, file_name, Exclusive, log)
-    @async.sleep(250)
-    log.push("try_lock() => \{file.try_lock(Exclusive)}")
-    @async.sleep(500)
-    log.push("try_lock() => \{file.try_lock(Exclusive)}")
+    let (input, events) = run_lock_file_prog(group, file_name, Exclusive)
+    input.put(()) // lock
+    debug_inspect(events.get(), content="Acquire")
+    file.assert_cannot_lock(Exclusive)
+    @async.sleep(200)
+    file.assert_cannot_lock(Exclusive)
+    input.put(()) // unlock
+    debug_inspect(events.get(), content="Release")
+    file.assert_can_lock(Exclusive)
   }
-  json_inspect(log, content=[
-    "acquired lock", "try_lock() => false", "releasing lock", "try_lock() => true",
-  ])
 }
 
 ///|
 async test "flock exclusive vs exclusive blocking" {
-  let log = []
   let file_name = "_build/flock_ex_ex_blocking"
   @async.with_task_group() <| group => {
     let file = @fs.open(file_name, create_mode=CreateOrTruncate, mode=ReadWrite)
     defer file.close()
     group.add_defer(() => @fs.remove(file_name))
-    run_lock_file_prog(group, file_name, Exclusive, log, prefix="child: ")
-    @async.sleep(250)
-    log.push("attempting to acquire lock")
+    let (input, events) = run_lock_file_prog(group, file_name, Exclusive)
+    input.put(()) // lock
+    debug_inspect(events.get(), content="Acquire")
+    let mut released = false
+    group.spawn_bg() <| () => {
+      @async.sleep(200)
+      released = true
+      input.put(()) // unlock
+    }
     file.lock(Exclusive)
     defer file.unlock()
-    @async.sleep(10)
-    log.push("acquired lock")
+    assert_true(released)
   }
-  json_inspect(log, content=[
-    "child: acquired lock", "attempting to acquire lock", "child: releasing lock",
-    "acquired lock",
-  ])
 }
 
 ///|
 async test "flock shared vs exclusive" {
-  let log = []
   let file_name = "_build/flock_sh_ex"
   @async.with_task_group() <| group => {
     let file = @fs.open(file_name, create_mode=CreateOrTruncate, mode=ReadWrite)
     defer file.close()
     group.add_defer(() => @fs.remove(file_name))
-    run_lock_file_prog(group, file_name, Shared, log)
-    @async.sleep(250)
-    log.push("try_lock() => \{file.try_lock(Exclusive)}")
-    @async.sleep(500)
-    log.push("try_lock() => \{file.try_lock(Exclusive)}")
+    let (input, events) = run_lock_file_prog(group, file_name, Shared)
+    input.put(()) // lock
+    debug_inspect(events.get(), content="Acquire")
+    file.assert_cannot_lock(Exclusive)
+    @async.sleep(200)
+    file.assert_cannot_lock(Exclusive)
+    input.put(()) // unlock
+    debug_inspect(events.get(), content="Release")
+    file.assert_can_lock(Exclusive)
   }
-  json_inspect(log, content=[
-    "acquired lock", "try_lock() => false", "releasing lock", "try_lock() => true",
-  ])
 }
 
 ///|
 async test "flock shared vs exclusive blocking" {
-  let log = []
   let file_name = "_build/flock_sh_ex_blocking"
   @async.with_task_group() <| group => {
     let file = @fs.open(file_name, create_mode=CreateOrTruncate, mode=ReadWrite)
     defer file.close()
     group.add_defer(() => @fs.remove(file_name))
-    run_lock_file_prog(group, file_name, Shared, log, prefix="child: ")
-    @async.sleep(250)
-    log.push("attempting to acquire lock")
+    let (input, events) = run_lock_file_prog(group, file_name, Shared)
+    input.put(()) // lock
+    debug_inspect(events.get(), content="Acquire")
+    let mut released = false
+    group.spawn_bg() <| () => {
+      @async.sleep(200)
+      released = true
+      input.put(()) // unlock
+    }
     file.lock(Exclusive)
     defer file.unlock()
-    @async.sleep(10)
-    log.push("acquired lock")
+    assert_true(released)
   }
-  json_inspect(log, content=[
-    "child: acquired lock", "attempting to acquire lock", "child: releasing lock",
-    "acquired lock",
-  ])
 }
 
 ///|
 async test "flock exclusive vs shared" {
-  let log = []
   let file_name = "_build/flock_ex_sh"
   @async.with_task_group() <| group => {
     let file = @fs.open(file_name, create_mode=CreateOrTruncate, mode=ReadWrite)
     defer file.close()
     group.add_defer(() => @fs.remove(file_name))
-    run_lock_file_prog(group, file_name, Exclusive, log)
-    @async.sleep(250)
-    log.push("try_lock() => \{file.try_lock(Shared)}")
-    @async.sleep(500)
-    log.push("try_lock() => \{file.try_lock(Shared)}")
+    let (input, events) = run_lock_file_prog(group, file_name, Exclusive)
+    input.put(()) // lock
+    debug_inspect(events.get(), content="Acquire")
+    file.assert_cannot_lock(Shared)
+    @async.sleep(200)
+    file.assert_cannot_lock(Shared)
+    input.put(()) // unlock
+    debug_inspect(events.get(), content="Release")
+    file.assert_can_lock(Shared)
   }
-  json_inspect(log, content=[
-    "acquired lock", "try_lock() => false", "releasing lock", "try_lock() => true",
-  ])
 }
 
 ///|
 async test "flock exclusive vs shared blocking" {
-  let log = []
   let file_name = "_build/flock_ex_sh_blocking"
   @async.with_task_group() <| group => {
     let file = @fs.open(file_name, create_mode=CreateOrTruncate, mode=ReadWrite)
     defer file.close()
     group.add_defer(() => @fs.remove(file_name))
-    run_lock_file_prog(group, file_name, Exclusive, log, prefix="child: ")
-    @async.sleep(250)
-    log.push("attempting to acquire lock")
+    let (input, events) = run_lock_file_prog(group, file_name, Exclusive)
+    input.put(()) // lock
+    debug_inspect(events.get(), content="Acquire")
+    let mut released = false
+    group.spawn_bg() <| () => {
+      @async.sleep(200)
+      released = true
+      input.put(()) // unlock
+    }
     file.lock(Shared)
     defer file.unlock()
-    @async.sleep(10)
-    log.push("acquired lock")
+    assert_true(released)
   }
-  json_inspect(log, content=[
-    "child: acquired lock", "attempting to acquire lock", "child: releasing lock",
-    "acquired lock",
-  ])
 }
 
 ///|
 async test "flock shared vs shared" {
-  let log = []
   let file_name = "_build/flock_sh_sh"
   @async.with_task_group() <| group => {
     let file = @fs.open(file_name, create_mode=CreateOrTruncate, mode=ReadWrite)
     defer file.close()
     group.add_defer(() => @fs.remove(file_name))
-    run_lock_file_prog(group, file_name, Shared, log)
-    @async.sleep(250)
-    log.push("try_lock() => \{file.try_lock(Shared)}")
+    let (input, events) = run_lock_file_prog(group, file_name, Shared)
+    input.put(()) // lock
+    debug_inspect(events.get(), content="Acquire")
+    file.assert_can_lock(Shared)
+    debug_inspect(events.try_get(), content="None")
+    input.put(()) // unlock
   }
-  json_inspect(log, content=[
-    "acquired lock", "try_lock() => true", "releasing lock",
-  ])
 }
 
 ///|
 async test "flock shared vs shared blocking" {
-  let log = []
   let file_name = "_build/flock_sh_sh_blocking"
   @async.with_task_group() <| group => {
     let file = @fs.open(file_name, create_mode=CreateOrTruncate, mode=ReadWrite)
     defer file.close()
     group.add_defer(() => @fs.remove(file_name))
-    run_lock_file_prog(group, file_name, Shared, log, prefix="child: ")
-    @async.sleep(250)
-    log.push("attempting to acquire lock")
+    let (input, events) = run_lock_file_prog(group, file_name, Shared)
+    input.put(()) // lock
+    debug_inspect(events.get(), content="Acquire")
     file.lock(Shared)
     defer file.unlock()
-    @async.sleep(10)
-    log.push("acquired lock")
+    debug_inspect(events.try_get(), content="None")
+    input.put(()) // unlock
   }
-  json_inspect(log, content=[
-    "child: acquired lock", "attempting to acquire lock", "acquired lock", "child: releasing lock",
-  ])
 }
 
 ///|
 async test "flock shared vs shared vs exclusive" {
-  let log = []
   let file_name = "_build/flock_sh_sh_ex"
   @async.with_task_group() <| group => {
     let file = @fs.open(file_name, create_mode=CreateOrTruncate, mode=ReadWrite)
     defer file.close()
     group.add_defer(() => @fs.remove(file_name))
-    run_lock_file_prog(group, file_name, Shared, log, prefix="child #1: ")
-    @async.sleep(250)
-    run_lock_file_prog(group, file_name, Shared, log, prefix="child #2: ")
-    @async.sleep(100)
-    log.push("try_lock() => \{file.try_lock(Exclusive)}")
+    let (input1, events1) = run_lock_file_prog(group, file_name, Shared)
+    input1.put(()) // lock
+    debug_inspect(events1.get(), content="Acquire")
+    file.assert_cannot_lock(Exclusive)
+    let (input2, events2) = run_lock_file_prog(group, file_name, Shared)
+    input2.put(()) // lock
+    debug_inspect(events2.get(), content="Acquire")
+    file.assert_cannot_lock(Exclusive)
     @async.sleep(200)
-    log.push("try_lock() => \{file.try_lock(Exclusive)}")
-    @async.sleep(450)
-    log.push("try_lock() => \{file.try_lock(Exclusive)}")
+    input1.put(()) // unlock
+    debug_inspect(events1.get(), content="Release")
+    debug_inspect(events2.try_get(), content="None")
+    file.assert_cannot_lock(Exclusive)
+    input2.put(())
+    debug_inspect(events2.get(), content="Release")
+    file.assert_can_lock(Exclusive)
   }
-  json_inspect(log, content=[
-    "child #1: acquired lock", "child #2: acquired lock", "try_lock() => false",
-    "child #1: releasing lock", "try_lock() => false", "child #2: releasing lock",
-    "try_lock() => true",
-  ])
 }
 
 ///|
 async test "flock shared vs shared vs exclusive blocking" {
-  let log = []
   let file_name = "_build/flock_sh_sh_ex_blocking"
   @async.with_task_group() <| group => {
     let file = @fs.open(file_name, create_mode=CreateOrTruncate, mode=ReadWrite)
     defer file.close()
     group.add_defer(() => @fs.remove(file_name))
-    run_lock_file_prog(group, file_name, Shared, log, prefix="child #1: ")
-    @async.sleep(250)
-    run_lock_file_prog(group, file_name, Shared, log, prefix="child #2: ")
-    @async.sleep(100)
-    log.push("attempting to acquire lock")
+    let (input1, events1) = run_lock_file_prog(group, file_name, Shared)
+    input1.put(()) // lock
+    debug_inspect(events1.get(), content="Acquire")
+    let (input2, events2) = run_lock_file_prog(group, file_name, Shared)
+    input2.put(()) // lock
+    debug_inspect(events2.get(), content="Acquire")
+    let mut child1_released = false
+    group.spawn_bg() <| () => {
+      @async.sleep(200)
+      child1_released = true
+      input1.put(()) // unlock
+    }
+    let mut child2_released = false
+    group.spawn_bg() <| () => {
+      @async.sleep(200)
+      child2_released = true
+      input2.put(()) // unlock
+    }
     file.lock(Exclusive)
     defer file.unlock()
-    @async.sleep(10)
-    log.push("acquired lock")
+    assert_true(child1_released)
+    assert_true(child2_released)
   }
-  json_inspect(log, content=[
-    "child #1: acquired lock", "child #2: acquired lock", "attempting to acquire lock",
-    "child #1: releasing lock", "child #2: releasing lock", "acquired lock",
-  ])
 }
 
 ///|
 async test "flock cancelled" {
-  let log = []
   let file_name = "_build/flock_cancel"
   @async.with_task_group() <| group => {
     let file = @fs.open(file_name, create_mode=CreateOrTruncate, mode=ReadWrite)
     defer file.close()
     group.add_defer(() => @fs.remove(file_name))
-    run_lock_file_prog(group, file_name, Exclusive, log, prefix="child: ")
-    @async.sleep(250)
-    log.push("attempting to acquire lock")
-    let result = @async.with_timeout_opt(100, () => file.lock(Exclusive))
-    log.push("lock() with timeout: \{@debug.to_string(result)}")
-    if result is Some(_) {
-      file.unlock()
-    }
+    let (input, events) = run_lock_file_prog(group, file_name, Exclusive)
+    input.put(()) // lock
+    debug_inspect(events.get(), content="Acquire")
+    debug_inspect(
+      @async.with_timeout_opt(100, () => {
+        file.lock(Exclusive)
+        file.unlock()
+      }),
+      content="None",
+    )
+    input.put(()) // unlock
   }
-  json_inspect(log, content=[
-    "child: acquired lock", "attempting to acquire lock", "lock() with timeout: None",
-    "child: releasing lock",
-  ])
 }
 
 ///|
 async test "flock advisory" {
-  let log = []
   let file_name = "_build/flock_advisory"
   @async.with_task_group() <| group => {
-    @fs.write_file(file_name, create_mode=CreateOrTruncate, "abcd")
+    @fs.write_file(file_name, "abcd")
     let file = @fs.open(file_name, mode=ReadWrite)
     defer file.close()
     group.add_defer(() => @fs.remove(file_name))
-    run_lock_file_prog(group, file_name, Exclusive, log, prefix="child: ")
-    @async.sleep(250)
-    log.push("attempting to read")
-    log.push("read from file: \{file.read_all().text()}")
+    let (input, events) = run_lock_file_prog(group, file_name, Exclusive)
+    input.put(()) // lock
+    debug_inspect(events.get(), content="Acquire")
+    inspect(file.read_all().text(), content="abcd")
+    debug_inspect(events.try_get(), content="None")
+    input.put(()) // unlock
   }
-  json_inspect(log, content=[
-    "child: acquired lock", "attempting to read", "read from file: abcd", "child: releasing lock",
-  ])
 }

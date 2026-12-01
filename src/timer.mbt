@@ -16,12 +16,7 @@
 /// `sleep` will wait for the given time (in milliseconds) before returning.
 /// Other task can still run while current task is sleeping.
 /// If current task is cancelled, `sleep` will return early with an error.
-pub async fn sleep(duration : Int) -> Unit {
-  let coro = @coroutine.current_coroutine()
-  let timer = @event_loop.Timer::new(duration, () => coro.wake())
-  defer timer.cancel()
-  @coroutine.suspend()
-}
+pub using @event_loop {sleep}
 
 ///|
 priv enum TimerState {
@@ -46,7 +41,7 @@ priv enum TimerState {
 /// So if no one is waiting for a timer,
 /// the timer will not block program termination even if it is still active.
 pub struct Timer {
-  duration : Int
+  duration : Int32
   priv mut state : TimerState
   priv mut expire_time : Int64
   // invariant: `waiters` is non-empty iff `state` is `Running`
@@ -57,9 +52,9 @@ pub struct Timer {
 /// Create a new timer that expires after `duration` milliseconds.
 /// The timer will start immediately, and expire after the duration elapsed.
 #alias(new, deprecated)
-pub fn Timer::Timer(duration : Int) -> Timer {
-  let expire_time = @time.ms_since_epoch() + duration.to_int64()
-  { state: Detached, duration, expire_time, waiters: Set([]) }
+pub fn Timer::Timer(duration : Int32) -> Timer {
+  let expire_time = now() + duration.to_int64()
+  { state: Detached, duration, expire_time, waiters: Set([]), }
 }
 
 ///|
@@ -76,14 +71,15 @@ fn Timer::wake(timer : Timer, target_state : TimerState) -> Unit {
 }
 
 ///|
-pub suberror TimerCancelled derive(Debug)
+#derive(Debug)
+pub suberror TimerCancelled
 
 ///|
 /// Manually cancel a timer.
 /// All waiters on the timer will fail immediately with `err`
 /// (`TimerCancelled` by default).
 /// All subsequent waiters will also fail with `err` immediately.
-pub fn Timer::cancel(timer : Timer, err? : Error = TimerCancelled) -> Unit {
+pub fn Timer::cancel(timer : Timer, err~ : Error = TimerCancelled) -> Unit {
   timer.wake(Cancelled(err))
 }
 
@@ -97,7 +93,7 @@ pub async fn Timer::wait(timer : Timer) -> Unit {
   match timer.state {
     Running(_) => ()
     Detached => {
-      let duration = timer.expire_time - @time.ms_since_epoch()
+      let duration = timer.expire_time - now()
       guard duration > 0 else { return }
       timer.state = Running(
         @event_loop.Timer::new(duration.to_int()) <| () => {
@@ -110,7 +106,7 @@ pub async fn Timer::wait(timer : Timer) -> Unit {
   }
 
   let coro = @coroutine.current_coroutine()
-  timer.waiters.add(coro)
+  timer.waiters.insert(coro)
   defer timer.waiters.remove(coro)
   @coroutine.suspend()
   if timer.state is Cancelled(err) {
@@ -131,7 +127,7 @@ pub fn Timer::refresh(timer : Timer) -> Unit {
     Detached | Terminated => ()
     Cancelled(_) => return
   }
-  timer.expire_time = @time.ms_since_epoch() + timer.duration.to_int64()
+  timer.expire_time = now() + timer.duration.to_int64()
   if timer.waiters.is_empty() {
     timer.state = Detached
   } else {

@@ -21,8 +21,8 @@ enum Step {
 ///|
 fn encode(
   data : Bytes,
-  input_step? : Step = Max,
-  output_step? : Step = Max,
+  input_step~ : Step = Max,
+  output_step~ : Step = Max,
 ) -> Bytes raise {
   let output = FixedArray::make(data.length() * 4 + 256, b'\x00')
   let encoder = @gzip_internal.Encoder()
@@ -39,7 +39,7 @@ fn encode(
       Min => encoder.minimum_output_space(end=false)
       Max => output.length() - output_offset
     }
-    guard input_len > 0 && output_len > 0
+    guard! input_len > 0 && output_len > 0
     let (consumed, produced) = encoder.write(
       data,
       input_offset~,
@@ -48,8 +48,8 @@ fn encode(
       output_offset~,
       output_len~,
     )
-    guard consumed < input_len + 1
-    guard produced < output_len + 1
+    guard! consumed < input_len + 1
+    guard! produced < output_len + 1
     input_offset += consumed
     output_offset += produced
     if step > data.length() * 2 {
@@ -67,9 +67,9 @@ fn encode(
 ///|
 fn decode(
   compressed : Bytes,
-  expected_len~ : Int,
-  input_step? : Step = Max,
-  output_step? : Step = Max,
+  expected_len~ : Int32,
+  input_step~ : Step = Max,
+  output_step~ : Step = Max,
 ) -> Bytes raise {
   let output = FixedArray::make(
     if expected_len > 0 {
@@ -94,7 +94,7 @@ fn decode(
       Min => 1
       Max => output.length() - output_offset
     }
-    guard input_len > 0 && output_len > 0
+    guard! input_len > 0 && output_len > 0
     let (consumed, produced) = decoder.write(
       compressed,
       input_offset~,
@@ -103,15 +103,15 @@ fn decode(
       output_offset~,
       output_len~,
     )
-    guard consumed < input_len + 1
-    guard produced < output_len + 1
+    guard! consumed < input_len + 1
+    guard! produced < output_len + 1
     input_offset += consumed
     output_offset += produced
     if step > max_steps {
       raise Failure::Failure("too many steps")
     }
   }
-  guard input_offset == compressed.length()
+  guard! input_offset == compressed.length()
   output.unsafe_reinterpret_as_bytes()[:output_offset].to_owned()
 }
 
@@ -165,7 +165,7 @@ test "gzip decode partial resume copied bytes" {
     output,
     output_len=output.length(),
   )
-  guard prefix_consumed == 11
+  guard! prefix_consumed == 11
   decoder.write_partial_data(compressed, input_offset=11, input_len=5)
   let (consumed, produced) = decoder.write(
     compressed,
@@ -175,8 +175,8 @@ test "gzip decode partial resume copied bytes" {
     output_offset=prefix_produced,
     output_len=output.length() - prefix_produced,
   )
-  guard 16 + consumed == compressed.length()
-  guard decoder.is_finished()
+  guard! 16 + consumed == compressed.length()
+  guard! decoder.is_finished()
   assert_eq(
     output.unsafe_reinterpret_as_bytes()[:prefix_produced + produced].to_owned(),
     expected,
@@ -312,7 +312,15 @@ test "gzip decode min output hello node huffman" {
 }
 
 ///|
-#cfg(target="native")
+test "gzip encoder hash table survives history wrap" {
+  let data = Bytes::makei(70000, i => (i % 251).to_byte())
+  let compressed = encode(data)
+  let data2 = decode(compressed, expected_len=data.length())
+  assert_eq(data, data2)
+}
+
+///|
+#cfg(any(target="native", target="wasm"))
 async test "gzip encode min input source file" {
   let data = @fs.read_file("src/internal/gzip_internal/decoder.mbt").binary()
   let compressed = encode(data, input_step=Min)
@@ -321,7 +329,7 @@ async test "gzip encode min input source file" {
 }
 
 ///|
-#cfg(target="native")
+#cfg(any(target="native", target="wasm"))
 async test "gzip encode min output source file" {
   let data = @fs.read_file("src/internal/gzip_internal/decoder.mbt").binary()
   let compressed = encode(data, output_step=Min)
@@ -330,7 +338,7 @@ async test "gzip encode min output source file" {
 }
 
 ///|
-#cfg(target="native")
+#cfg(any(target="native", target="wasm"))
 async test "gzip decode min input source file" {
   let data = @fs.read_file("src/internal/gzip_internal/decoder.mbt").binary()
   let compressed = encode(data)
@@ -339,7 +347,7 @@ async test "gzip decode min input source file" {
 }
 
 ///|
-#cfg(target="native")
+#cfg(any(target="native", target="wasm"))
 async test "gzip decode min output source file" {
   let data = @fs.read_file("src/internal/gzip_internal/decoder.mbt").binary()
   let compressed = encode(data)
@@ -348,7 +356,7 @@ async test "gzip decode min output source file" {
 }
 
 ///|
-#cfg(not(target="native"))
+#cfg(not(any(target="native", target="wasm")))
 let _unused : Unit = {
   ignore(@async.sleep)
   ignore(@fs.unimplemented)

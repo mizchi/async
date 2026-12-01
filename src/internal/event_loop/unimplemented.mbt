@@ -13,21 +13,31 @@
 // limitations under the License.
 
 ///|
+#warnings("-alert_internal")
 #coverage.skip
 let _ignore_unused_import : Unit = {
+  let _ : (@deque.Deque[Int32]) -> Unit = ignore
+  let _ : (@sorted_set.SortedSet[Int32]) -> Unit = ignore
+  ignore(@cmp.minimum(0, 0))
   ignore(@c_buffer.unimplemented)
   ignore(@fd_util.unimplemented)
   ignore(@os_string.unimplemented)
   ignore(@os_error.unimplemented)
-  ignore(@time.ms_since_epoch)
   ignore(@coroutine.is_being_cancelled)
+  ignore((_ : @env_util.Platform) => ())
+  let _ : (&@external_loop_integration.ExternalEventLoop) -> Unit = ignore
+  ignore(@utf8.encode(""))
+  ignore(@runtime_internal.get_current_scheduler())
 }
+
+///|
+pub using @core_async {now}
 
 ///|
 type Timer
 
 ///|
-pub fn Timer::new(duration : Int, callback : () -> Unit) -> Timer {
+pub fn Timer::new(duration : Int32, callback : () -> Unit) -> Timer {
   ignore(duration)
   ignore(callback)
   abort("`Timer::new()` is unimplemented on WASM backend")
@@ -37,4 +47,11 @@ pub fn Timer::new(duration : Int, callback : () -> Unit) -> Timer {
 pub fn Timer::cancel(timer : Timer) -> Unit {
   ignore(timer)
   abort("`Timer::cancel()` is unimplemented on WASM backend")
+}
+
+///|
+#warnings("-unused_async")
+pub async fn sleep(duration : Int32) -> Unit {
+  ignore(duration)
+  abort("`sleep()` is unimplemented on WASM backend")
 }

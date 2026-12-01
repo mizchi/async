@@ -2,7 +2,6 @@ import {
   "moonbitlang/core/argparse",
   "moonbitlang/core/random",
   "moonbitlang/core/env",
-  "moonbitlang/core/buffer",
   "moonbitlang/core/string",
   "moonbitlang/async",
   "moonbitlang/async/socket",
@@ -10,6 +9,4 @@ import {
 
 supported_targets = "+native"
 
-options(
-  "is-main": true,
-)
+pkgtype(kind: "executable")

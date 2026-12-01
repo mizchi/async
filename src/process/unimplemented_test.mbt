@@ -13,8 +13,15 @@
 // limitations under the License.
 
 ///|
-#cfg(not(target="native"))
+#cfg(not(any(target="native", target="wasm")))
 let _unimplemented : Unit = {
+  ignore(@env.get_env_var)
+  ignore(() => @string.parse_int("0"))
   ignore(@fs.unimplemented)
   ignore(@utf8.encode(""))
+  ignore((f : async () -> Unit) => @test_util.assert_raise_async(f))
 }
+
+///|
+#cfg(all(target="native", not(platform="windows")))
+let _ignore_string_import : Unit = ignore(() => @string.parse_int("0"))

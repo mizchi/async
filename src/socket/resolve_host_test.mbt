@@ -16,13 +16,15 @@
 async test "resolve mooncakes.io" {
   inspect(
     @socket.Addr::resolve("mooncakes.io", port=443),
-    content="54.188.190.230:443",
+    content=(
+      #|44.230.234.203:443
+    ),
   )
 }
 
 ///|
 async test "resolve cancel" {
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let lock = @async.Semaphore(1, initial_value=1)
     let task = root.spawn(() => {
@@ -44,8 +46,12 @@ async test "resolve cancel" {
 
 ///|
 async test "resolve failure" {
-  let result = try? @socket.Addr::resolve("does.not.exist", port=443)
-  assert_true(result is Err(@socket.ResolveHostnameError(_)))
+  assert_true(
+    (@test_util.expect_error_async <| () => {
+      @socket.Addr::resolve("does.not.exist", port=443)
+    })
+    is @socket.ResolveHostnameError(_),
+  )
 }
 
 ///|
@@ -65,5 +71,17 @@ async test "resolve preference" {
   inspect(
     @socket.Addr::resolve("localhost", port=80, protocol=OnlyV6),
     content="[::1]:80",
+  )
+}
+
+///|
+async test "resolve plain IP" {
+  inspect(@socket.Addr::resolve("8.8.8.8", port=53), content="8.8.8.8:53")
+  inspect(@socket.Addr::resolve("[::1]", port=80), content="[::1]:80")
+  inspect(
+    @socket.Addr::resolve("[fe80::b65e:e4fa:c7f6:c3fd]", port=80),
+    content=(
+      #|[fe80::b65e:e4fa:c7f6:c3fd]:80
+    ),
   )
 }

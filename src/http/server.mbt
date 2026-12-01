@@ -27,18 +27,17 @@ struct ServerConnection {
 ///
 /// `headers` can be used to specify persistent headers for the connection,
 /// i.e. all response sent by this connection will share these headers.
-/// The following headers is automatically set,
-/// and must not be specified in `headers`:
-/// 
-/// - Content-Length, Transfer-Encoding
+/// `Content-Length` and `Transfer-Encoding` are managed automatically.
+/// `Host` and `User-Agent` are request-only headers.
+/// These headers are ignored if specified in `headers`.
 pub fn ServerConnection::new(
   conn : @socket.Tcp,
-  headers? : Map[String, String] = {},
+  headers~ : Headers = Map([]),
 ) -> ServerConnection {
   {
     reader: Reader::new(conn),
     conn,
-    sender: Sender::new(conn, headers~),
+    sender: Sender::server(conn, headers~),
     closed: false,
     request_method: Get,
   }
@@ -62,7 +61,7 @@ pub fn ServerConnection::client_addr(self : ServerConnection) -> @socket.Addr {
 }
 
 ///|
-pub impl @io.Reader for ServerConnection with _direct_read(
+pub impl @io.Reader for ServerConnection with fn _direct_read(
   self,
   buf,
   offset~,
@@ -72,8 +71,29 @@ pub impl @io.Reader for ServerConnection with _direct_read(
 }
 
 ///|
-pub impl @io.Reader for ServerConnection with _get_internal_buffer(self) {
+pub impl @io.Reader for ServerConnection with fn _get_internal_buffer(self) {
   self.reader._get_internal_buffer()
+}
+
+///|
+pub extend ServerConnection with @io.Reader::{
+  read,
+  drop,
+  read_exactly,
+  read_some,
+  read_all,
+  read_until,
+}
+
+///|
+/// Get the trailer of current request message.
+///
+/// MUST be called AFTER all content of current message body has been read,
+/// and BEFORE reading the next request, otherwise this method will crash immediately.
+///
+/// If the message is not chunk encoded, an empty header map will be returned.
+pub fn ServerConnection::trailer(self : ServerConnection) -> Headers {
+  self.reader.trailer.unwrap()
 }
 
 ///|
@@ -106,14 +126,22 @@ pub async fn ServerConnection::skip_request_body(
 ///
 /// Writing to `@http.ServerConnection` MAY be buffered,
 /// call `flush` manually to ensure data is delivered to the remote peer.
-pub impl @io.Writer for ServerConnection with write_once(
+pub impl @io.Writer for ServerConnection with fn write_once(
   self,
   buf,
   offset~,
   len~,
 ) {
-  guard !(self.sender.mode is SendingHeader)
+  guard! !(self.sender.mode is SendingHeader)
   self.sender.write_once(buf, offset~, len~)
+}
+
+///|
+pub async fn ServerConnection::write_string_interpolation(
+  self : ServerConnection,
+  data : &@io.Data,
+) -> Unit {
+  self.write(data)
 }
 
 ///|
@@ -127,10 +155,13 @@ pub async fn ServerConnection::write_string(
 }
 
 ///|
-pub impl @io.Writer for ServerConnection with write_reader(self, reader) {
-  guard !(self.sender.mode is SendingHeader)
+pub impl @io.Writer for ServerConnection with fn write_reader(self, reader) {
+  guard! !(self.sender.mode is SendingHeader)
   self.sender.write_reader(reader)
 }
+
+///|
+pub extend ServerConnection with @io.Writer::{write_once, write, write_reader}
 
 ///|
 /// Flush buffered data in the response body being sent, if any.
@@ -165,10 +196,10 @@ pub async fn ServerConnection::end_response(self : ServerConnection) -> Unit {
 /// an error will be raised.
 pub async fn ServerConnection::send_response(
   self : ServerConnection,
-  code : Int,
+  code : Int32,
   reason : String,
-  extra_headers? : Map[String, String] = {},
-  cookies? : Array[Cookie] = [],
+  extra_headers~ : Headers = Map([]),
+  cookies~ : Array[Cookie] = [],
 ) -> Unit {
   self.sender.send_response(
     code,
@@ -184,7 +215,7 @@ pub async fn ServerConnection::send_response(
 pub struct Server {
   addr : @socket.Addr
   priv server : @socket.TcpServer
-  priv headers : Map[String, String]
+  priv headers : Headers
 }
 
 ///|
@@ -200,10 +231,10 @@ pub async fn Server::Server(
   addr : @socket.Addr,
   dual_stack? : Bool,
   reuse_addr? : Bool,
-  headers? : Map[String, String] = {},
+  headers~ : Headers = Map([]),
 ) -> Server {
   let server = @socket.TcpServer(addr, dual_stack?, reuse_addr?)
-  { addr: server.addr, server, headers }
+  { addr: server.addr, server, headers, }
 }
 
 ///|
@@ -257,12 +288,21 @@ pub async fn Server::accept(self : Server) -> (ServerConnection, @socket.Addr) {
 /// If `f` manually closes the connection,
 /// the connection will be dropped after `f` returns.
 /// On error or cancellation, the server will be closed automatically.
+///
+/// The supplied server connection may get closed after `f` returns,
+/// so `f` should not let the connection escape and use it after `f` returns.
+/// If the request handler need to communicate with other tasks,
+/// use synchronization primitives such as `@async.Cond` or `@async.Queue` instead.
+///
+/// `run_forever` will automatically close the server on cancellation or error,
+/// and callers do not need to close the server manually.
 pub async fn Server::run_forever(
   self : Server,
   f : async (Request, &@io.Reader, ServerConnection) -> Unit,
   allow_failure? : Bool,
-  max_connections? : Int,
+  max_connections? : Int32,
 ) -> Unit {
+  defer self.close()
   self.server.run_forever(allow_failure?, max_connections?) <| ((conn, _) => {
     let conn = ServerConnection::new(conn, headers=self.headers)
     defer conn.close()
@@ -271,8 +311,13 @@ pub async fn Server::run_forever(
       f(request, conn, conn)
       if conn.closed {
         break
-      } else if conn.sender.mode is (WaitingBody | SendingBody) {
-        conn.end_response()
+      }
+      match conn.sender.mode {
+        SendingHeader => ()
+        WaitingResponseBody | SendingFixed(_) | SendingBody =>
+          conn.end_response()
+        PassThrough => break
+        WaitingRequestBody => panic()
       }
     }
   })
@@ -292,7 +337,7 @@ pub async fn Server::run_forever(
 /// (i.e. not in the middle of sending a response).
 /// Unread data from the body of the last request will be discarded.
 pub async fn ServerConnection::enter_passthrough_mode(self : Self) -> Unit {
-  guard self.sender.mode is SendingHeader
+  guard! self.sender.mode is SendingHeader
   self.reader.enter_passthrough_mode()
   self.sender.enter_passthrough_mode()
 }

@@ -18,24 +18,28 @@
 /// - `SIGTERM`: `SIGTERM` on Unix, unavailable on Windows
 /// - `SIGHUP`: `SIGHUP` on Unix, `CTRL_CLOSE_EVENT` on Windows
 /// - `SIGBREAK`: unavailable on Unix, `CTRL_BREAK_EVENT` on Windows
+#derive(Debug)
 pub(all) enum Signal {
   SIGINT = 0
   SIGTERM = 1
   SIGHUP = 2
   SIGBREAK = 3
-} derive(Debug)
+}
+
+///|
+fn Signal::index(sig : Signal) -> Int32 = "%identity"
 
 ///|
 /// Convert a signal to its underlying signal code in the OS.
 /// The result of this function is platform-dependent.
-pub fn Signal::to_int(signal : Signal) -> Int {
-  match signal {
-    SIGINT => @event_loop._SIGINT
-    SIGTERM => @event_loop._SIGTERM
-    SIGHUP => @event_loop._SIGHUP
-    SIGBREAK => @event_loop._SIGBREAK
-  }
+pub fn Signal::to_int(signal : Signal) -> Int32 {
+  @event_loop.all_signals[signal.index()]
 }
+
+///|
+fn to_core_signal_array(
+  sigs : ReadOnlyArray[Signal],
+) -> ReadOnlyArray[@core_signal.Signal] = "%identity"
 
 ///|
 /// Set the list of signals that are used as global cancellation signal.
@@ -46,5 +50,5 @@ pub fn Signal::to_int(signal : Signal) -> Int {
 ///
 /// The default list is all supported signals.
 pub fn set_global_cancellation_signals(signals : ReadOnlyArray[Signal]) -> Unit {
-  @event_loop.set_global_cancellation_signals(signals.map(sig => sig.to_int()))
+  @core_signal.set_global_cancellation_signals(to_core_signal_array(signals))
 }

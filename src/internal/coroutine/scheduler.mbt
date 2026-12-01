@@ -14,19 +14,35 @@
 
 ///|
 priv struct Scheduler {
-  mut coro_id : Int
+  mut coro_id : Int32
   mut curr_coro : Coroutine?
-  mut blocking : Int
   run_later : @deque.Deque[Coroutine]
+  all_coros : Set[Coroutine]
 }
 
 ///|
-let scheduler : Scheduler = {
-  coro_id: 0,
-  curr_coro: None,
-  blocking: 0,
-  run_later: @deque.Deque([]),
-}
+// An intermediate type compiled to `void*` on C backend.
+// Used to work around `-Wincompatible-pointer-types` from the C compiler.
+priv type CoreScheduler
+
+///|
+#warnings("-alert_internal")
+fn CoreScheduler::from_impl(
+  scheduler : @runtime_internal.Scheduler,
+) -> CoreScheduler = "%identity"
+
+///|
+fn from_core_scheduler(x : CoreScheduler) -> Scheduler = "%identity"
+
+///|
+// Here the cast is decomposed into two parts: core type -> void* -> our type.
+// This works around `-Wincompatible-pointer-types` from the C compiler.
+// This is hacky, but the whole runtime sharing mechanism is a big temporary hack,
+// so we choose to live with it here.
+#warnings("-alert_internal")
+let scheduler : Scheduler = from_core_scheduler(
+  CoreScheduler::from_impl(@runtime_internal.get_current_scheduler()),
+)
 
 ///|
 pub fn current_coroutine() -> Coroutine {
@@ -36,11 +52,6 @@ pub fn current_coroutine() -> Coroutine {
 ///|
 pub fn has_immediately_ready_task() -> Bool {
   !scheduler.run_later.is_empty()
-}
-
-///|
-pub fn no_more_work() -> Bool {
-  scheduler.blocking == 0 && scheduler.run_later.is_empty()
 }
 
 ///|
@@ -54,15 +65,20 @@ pub fn reschedule() -> Unit {
   for _ in 0..<n {
     guard scheduler.run_later.pop_front() is Some(coro) else { break }
     coro.ready = false
-    guard coro.state is Suspend(ok_cont~, err_cont~) else {  }
+    guard coro.state is Suspend(cont) else {  }
     coro.state = Running
     let last_coro = scheduler.curr_coro
     scheduler.curr_coro = Some(coro)
     if coro.cancelled && !coro.shielded {
-      err_cont(Cancelled)
+      cont(Cancelled)
     } else {
-      ok_cont(())
+      cont(Continue)
     }
     scheduler.curr_coro = last_coro
   }
+}
+
+///|
+pub fn all_coroutines() -> Set[Coroutine] {
+  scheduler.all_coros
 }

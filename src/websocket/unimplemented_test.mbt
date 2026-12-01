@@ -13,10 +13,12 @@
 // limitations under the License.
 
 ///|
-#cfg(not(target="native"))
+#cfg(any(target="js", target="wasm-gc"))
 fn init {
+  ignore(@debug.to_string(0))
   ignore(@async.sleep)
-  ignore(@aqueue.Unbounded)
   ignore(@socket.unimplemented)
   ignore(@process.unimplemented)
+  ignore((f : async () -> Unit) => @test_util.assert_raise_async(f))
+  ignore((_ : @cond_var.Cond) => ())
 }

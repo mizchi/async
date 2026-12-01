@@ -19,7 +19,7 @@ let encoder_buffer_size = 4096
 struct Encoder[W] {
   inner : W
   buf : FixedArray[Byte]
-  mut buf_len : Int
+  mut buf_len : Int32
   core : @gzip_internal.Encoder
 }
 
@@ -27,9 +27,9 @@ struct Encoder[W] {
 #alias(new, deprecated)
 pub fn[W] Encoder::Encoder(
   inner : W,
-  mtime? : UInt = 0U,
-  extra_flags? : Byte = b'\x00',
-  operating_system? : Byte = b'\xff',
+  mtime~ : UInt32 = 0U,
+  extra_flags~ : Byte = b'\x00',
+  operating_system~ : Byte = b'\xff',
 ) -> Encoder[W] {
   let buf = FixedArray::make(encoder_buffer_size, b'\x00')
   {
@@ -67,7 +67,7 @@ pub async fn[W : @io.Writer] Encoder::end(self : Encoder[W]) -> Unit {
 }
 
 ///|
-pub impl[W : @io.Writer] @io.Writer for Encoder[W] with write_once(
+pub impl[W : @io.Writer] @io.Writer for Encoder[W] with fn write_once(
   self,
   buf,
   offset~,
@@ -88,3 +88,6 @@ pub impl[W : @io.Writer] @io.Writer for Encoder[W] with write_once(
   self.buf_len += produced
   written
 }
+
+///|
+pub extend Encoder with @io.Writer::{write_once, write, write_reader}

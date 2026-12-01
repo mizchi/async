@@ -13,10 +13,11 @@
 // limitations under the License.
 
 ///|
-#deprecated("`Show` implementation for this type is deprecated, use `Debug` related API, or use `@debug.to_string` instead.")
-pub impl Show for Cancelled
+#deprecated
+#doc(hidden)
+pub extend Coroutine with Eq::{not_equal, equal}
 
 ///|
-pub impl Show for Cancelled with output(_self, logger) {
-  logger <+ "Cancelled"
-}
+#deprecated
+#doc(hidden)
+pub extend Coroutine with Hash::{hash, hash_combine}

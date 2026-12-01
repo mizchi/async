@@ -13,17 +13,27 @@
 // limitations under the License.
 
 ///|
+#warnings("-alert_internal")
 let _ignore_unused_import : Unit = {
+  let _ : (@deque.Deque[Int32]) -> Unit = ignore
+  let _ : (@sorted_set.SortedSet[Int32]) -> Unit = ignore
+  ignore(@cmp.minimum(0, 0))
   ignore(@c_buffer.unimplemented)
   ignore(@fd_util.unimplemented)
   ignore(@os_string.unimplemented)
   ignore(@os_error.unimplemented)
-  ignore(@time.ms_since_epoch)
+  let _ : (&@external_loop_integration.ExternalEventLoop) -> Unit = ignore
+  ignore((_ : @env_util.Platform) => ())
+  ignore(@utf8.encode(""))
+  ignore(@runtime_internal.get_current_scheduler())
 }
 
 ///|
+pub using @core_async {now}
+
+///|
 pub fn reschedule() -> Unit {
-  guard !@coroutine.no_more_work() else {  }
+  guard !@coroutine.all_coroutines().is_empty() else {  }
   @coroutine.reschedule()
   // Instead of looping blockingly until there is no ready task,
   // we only perform one round of scheduling here

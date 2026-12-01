@@ -16,7 +16,7 @@
 /// Get the kind of a file at `path`.
 /// If `path` is a symbolic link and `follow_symlink` is `true` (`true` by default),
 /// the kind of the target of the link will be returned.
-pub async fn kind(path : StringView, follow_symlink? : Bool = true) -> FileKind {
+pub async fn kind(path : StringView, follow_symlink~ : Bool = true) -> FileKind {
   @event_loop.file_kind_by_path(
     path,
     parent=@fd_util.invalid_fd,
@@ -35,9 +35,9 @@ pub async fn kind(path : StringView, follow_symlink? : Bool = true) -> FileKind 
 /// the timestamp of the target of `path` will be returned.
 pub async fn atime(
   path : StringView,
-  follow_symlink? : Bool = true,
-) -> (Int64, Int) {
-  @event_loop.file_time_by_path(path, follow_symlink~, context="@fs.atime()").atime()
+  follow_symlink~ : Bool = true,
+) -> (Int64, Int32) {
+  @event_loop.atime_by_path(path, follow_symlink~, context="@fs.atime()")
 }
 
 ///|
@@ -49,9 +49,9 @@ pub async fn atime(
 /// the timestamp of the target of `path` will be returned.
 pub async fn mtime(
   path : StringView,
-  follow_symlink? : Bool = true,
-) -> (Int64, Int) {
-  @event_loop.file_time_by_path(path, follow_symlink~, context="@fs.mtime()").mtime()
+  follow_symlink~ : Bool = true,
+) -> (Int64, Int32) {
+  @event_loop.mtime_by_path(path, follow_symlink~, context="@fs.mtime()")
 }
 
 ///|
@@ -63,9 +63,9 @@ pub async fn mtime(
 /// the timestamp of the target of `path` will be returned.
 pub async fn ctime(
   path : StringView,
-  follow_symlink? : Bool = true,
-) -> (Int64, Int) {
-  @event_loop.file_time_by_path(path, follow_symlink~, context="@fs.ctime()").ctime()
+  follow_symlink~ : Bool = true,
+) -> (Int64, Int32) {
+  @event_loop.ctime_by_path(path, follow_symlink~, context="@fs.ctime()")
 }
 
 ///|
@@ -124,18 +124,36 @@ pub async fn realpath(path : StringView) -> String {
 
 ///|
 /// Create a symbolic link to `old_path` at `new_path`.
-pub async fn symlink(target~ : StringView, path : StringView) -> Unit {
-  @event_loop.symlink(target, path, context="@fs.link()")
+///
+/// On Windows, creating true symbolic link requires admin privilege.
+/// So `@fs.symlink()` will try to create NTFS junction when feasible,
+/// which is similar to symlink in characteristics.
+/// NTFS junction is not as flexible as symlink, it will only be created when:
+///
+/// 1. the target path is an existing directory
+/// 2. the target path is onn the same local machine
+/// 3. the link is created on a NTFS volume
+///
+/// To force creation of true symbolic link on Windows, pass `force_symlink=true`.
+/// `force_symlink` has no effect on non-Windows platforms.
+pub async fn symlink(
+  target~ : StringView,
+  path : StringView,
+  force_symlink~ : Bool = false,
+) -> Unit {
+  @event_loop.symlink(target, path, force_symlink~, context="@fs.symlink()")
 }
 
 ///|
 /// Change the permission of a file.
 /// Permission is represented as an integer in UNIX permission style.
 /// For example, `0o640` means:
+///
 /// - the owner of the file can read and write the file (`6`)
 /// - users in the owner group of the file can read the file (`4`)
 /// - other users can do nothing to the file
-#cfg(not(platform="windows"))
-pub async fn chmod(path : StringView, mode : Int) -> Unit {
+///
+/// On Windows, `@fs.chmod` is not supported, and will fail with error.
+pub async fn chmod(path : StringView, mode : Int32) -> Unit {
   @event_loop.chmod(path, mode, context="@fs.chmod()")
 }

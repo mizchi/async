@@ -6,25 +6,24 @@ import {
 }
 
 // Values
-pub fn close(Int, kind~ : FileKind, context~ : String) -> Unit raise
+pub fn close(Int32, kind~ : FileKind, context~ : String) -> Unit raise
 
-pub fn fd_is_nonblocking(Int, context~ : String) -> Bool raise
+pub fn fd_is_nonblocking(Int32, context~ : String) -> Bool raise
 
-pub fn fd_is_valid(Int) -> Bool
+pub fn fd_is_valid(Int32) -> Bool
 
-pub let invalid_fd : Int
+pub let invalid_fd : Int32
 
-pub fn pipe(read_end_is_async~ : Bool, write_end_is_async~ : Bool, context~ : String) -> (Int, Int) raise
+pub fn pipe(read_end_is_async~ : Bool, write_end_is_async~ : Bool, context~ : String) -> (Int32, Int32) raise
 
-pub fn set_blocking(Int, context~ : String) -> Unit raise
+pub fn set_cloexec(Int32, context~ : String) -> Unit raise
 
-pub fn set_cloexec(Int, context~ : String) -> Unit raise
-
-pub fn set_nonblocking(Int, context~ : String) -> Unit raise
+pub fn set_nonblocking(Int32, context~ : String) -> Unit raise
 
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
 pub(all) enum FileKind {
   Unknown
   Regular
@@ -34,20 +33,14 @@ pub(all) enum FileKind {
   Pipe
   BlockDevice
   CharDevice
-} derive(Eq, @debug.Debug)
+  Console
+}
 pub fn FileKind::can_poll(Self) -> Bool
-pub fn FileKind::unsafe_from_int(Int) -> Self
+pub fn FileKind::from_int(Int32) -> Self
 #deprecated
 pub impl Show for FileKind
 
-type FileTime
-pub fn FileTime::atime(Self) -> (Int64, Int)
-pub fn FileTime::ctime(Self) -> (Int64, Int)
-pub fn FileTime::mtime(Self) -> (Int64, Int)
-pub fn FileTime::new() -> Self
-
 // Type aliases
-pub type Fd = Int
+pub type Fd = Int32
 
 // Traits
-

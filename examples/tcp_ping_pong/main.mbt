@@ -13,12 +13,14 @@
 // limitations under the License.
 
 ///|
-suberror ServerTerminate derive(Debug)
+#derive(Debug)
+suberror ServerTerminate
 
 ///|
 pub(all) struct Printer((String) -> Unit)
 
 ///|
+#warnings("-fragile_catch_all")
 async fn server_main(server : @socket.TcpServer, println : Printer) -> Unit {
   server.run_forever(allow_failure=false, (conn, _) => {
     println("received new connection")
@@ -48,7 +50,7 @@ async fn server_main(server : @socket.TcpServer, println : Printer) -> Unit {
 async fn client(
   addr : @socket.Addr,
   println : Printer,
-  id : Int,
+  id : Int32,
   msg : String,
 ) -> Unit {
   let conn = @socket.Tcp::connect(addr)

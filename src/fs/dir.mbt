@@ -21,28 +21,39 @@
 ///
 /// If `recursive=true` (`false` by default), non-existing parent directories
 /// of `path` will be recursively created, too.
+/// Parent directories are always created with `allow_exist=true`,
+/// so concurrent tasks may create directories under a shared parent.
+///
+/// If `allow_exist=true` (`false` by default), it is not an error
+/// if `path` is already a directory (like `mkdir -p`).
+/// An existing non-directory at `path` is still an error.
 pub async fn mkdir(
   path : StringView,
-  permission? : Int = 0o755,
-  recursive? : Bool = false,
+  permission~ : Int32 = 0o755,
+  recursive~ : Bool = false,
+  allow_exist~ : Bool = false,
 ) -> Unit {
   let context = "@fs.mkdir()"
   @event_loop.mkdir(path, mode=permission, context~) catch {
+    @os_error.OSError(_) as err if allow_exist && err.is_EEXIST() => {
+      let kind = kind(path) catch { _ => raise err }
+      guard kind is Directory else { raise err }
+    }
     @os_error.OSError(_) as err if recursive && err.is_ENOENT() => {
       let last_path_sep_index = match path.rev_find("/") {
         Some(index) => index
-        None if @event_loop.IS_WINDOWS && path.rev_find("\\") is Some(index) =>
-          index
+        None if @event_loop.platform is Windows &&
+          path.rev_find("\\") is Some(index) => index
         None => raise err
       }
       let parent = path[:last_path_sep_index].trim_end(chars="/")
-      let parent = if @event_loop.IS_WINDOWS {
+      let parent = if @event_loop.platform is Windows {
         parent.trim_end(chars="\\")
       } else {
         parent
       }
-      mkdir(parent, permission~, recursive~)
-      @event_loop.mkdir(path, mode=permission, context~)
+      mkdir(parent, permission~, recursive=true, allow_exist=true)
+      mkdir(path, permission~, allow_exist~)
     }
     err => raise err
   }
@@ -54,27 +65,41 @@ pub async fn mkdir(
 /// files and directories in `path` will be removed recursively.
 /// If `recursive` is `false`,
 /// `path` must be an empty directory, otherwise `rmdir` will fail.
-pub async fn rmdir(path : StringView, recursive? : Bool = false) -> Unit {
+///
+/// Unless `allow_missing=true` (`false` by default),
+/// an error will be raised if the target file does not exist.
+///
+/// This function is not cancellable.
+pub async fn rmdir(
+  path : StringView,
+  recursive~ : Bool = false,
+  allow_missing~ : Bool = false,
+) -> Unit nocancel {
   let context = "@fs.rmdir()"
   if recursive {
-    let base = if @event_loop.IS_WINDOWS {
-      path.trim_end(chars="/\\")
-    } else {
-      path.trim_end(chars="/")
-    }
-    let dir = opendir_aux(path, context~)
-    defer dir.close()
-    while dir.next_aux(include_special=false, include_hidden=true, context~)
-          is Some(ent) {
-      let child_path = "\{base}/\{ent.name}"
-      if ent.is_dir {
-        rmdir(child_path, recursive=true)
-      } else {
-        @event_loop.remove(child_path, context~)
-      }
+    @async.protect_from_cancel <| () => {
+      let dir = opendir_aux(path, context~)
+      defer dir.close()
+      dir.remove_children(context~)
     }
   }
-  @event_loop.rmdir(path, context~)
+  @event_loop.rmdir(path, context~) catch {
+    @os_error.OSError(_) as err if allow_missing && err.is_ENOENT() => ()
+    err => raise err
+  }
+}
+
+///|
+async fn Directory::remove_children(dir : Directory, context~ : String) -> Unit {
+  while dir.next_aux(include_special=false, include_hidden=true, context~)
+        is Some(ent) {
+    if ent.is_dir {
+      let child = dir.open_aux(ent.name, mode=ReadOnly, context~).as_dir()
+      defer child.close()
+      child.remove_children(context~)
+    }
+    dir.remove_aux(ent.name, allow_missing=true, context~)
+  }
 }
 
 ///|
@@ -85,29 +110,40 @@ priv enum DirectoryState {
 }
 
 ///|
+priv struct DirectoryBuffer(@c_buffer.Buffer)
+
+///|
 /// A directory in file system
 struct Directory {
   io : @event_loop.IoHandle
-  buf : FixedArray[Byte]
+  buf : DirectoryBuffer
+  buf_len : Int32
   // The offset of the next entry in the buffer
-  mut offset : Int
+  mut offset : Int32
   // The number of entries already consumed
-  mut count : Int
+  mut count : Int32
   // the return value of the corresponding job has different semantic of different platforms.
   // - Linux: number of bytes read
   // - MacOS: number on entries
   // - Windows: nonzero unless EOF
-  mut job_ret : Int
+  mut job_ret : Int32
   mut state : DirectoryState
 }
 
 ///|
 pub fn Directory::close(self : Directory) -> Unit {
   self.io.close()
+  self.buf.0.free()
 }
 
 ///|
-extern "C" fn Directory::min_buffer_size() -> Int = "moonbitlang_async_dir_buffer_min_size"
+#cfg(target="native")
+extern "C" fn Directory::min_buffer_size() -> Int32 = "moonbitlang_async_dir_buffer_min_size"
+
+///|
+#cfg(target="wasm")
+#unsafe_skip_stub_check
+fn Directory::min_buffer_size() -> Int32 = "moonbitlang/async" "fs/dir_buffer_min_size"
 
 ///|
 /// Open the directory at `path`. `path` is encoded UTF8.
@@ -120,7 +156,7 @@ pub async fn opendir(path : StringView) -> Directory {
 async fn opendir_aux(path : StringView, context~ : String) -> Directory {
   let (io, _) = @event_loop.open(
     path,
-    0,
+    3,
     create=0,
     append=false,
     sync=0,
@@ -138,13 +174,169 @@ async fn opendir_aux(path : StringView, context~ : String) -> Directory {
 }
 
 ///|
+fn validate_relative_open_filename(
+  path : StringView,
+  context~ : String,
+) -> String raise {
+  match @event_loop.platform {
+    Linux | MacOS =>
+      if path is ['/', ..] {
+        raise Failure(
+          "\{context}: relative open does not support absolute path",
+        )
+      }
+    Windows =>
+      if path is ([_, ':', ..] | ['\\' | '/', ..]) {
+        raise Failure(
+          "\{context}: relative open does not support absolute path",
+        )
+      }
+  }
+  let result = StringBuilder()
+  let sep = match @event_loop.platform {
+    Linux | MacOS => '/'
+    Windows => '\\'
+  }
+  fn check_component(component : StringView) -> Unit raise {
+    match component {
+      ".." => raise Failure("\{context}: relative open does not support `..`")
+      "." | "" => ()
+      _ => {
+        if !result.is_empty() {
+          result.write_char(sep)
+        }
+        result.write_stringview(component)
+      }
+    }
+  }
+  for i, c in path.code_units(); component_start = 0 {
+    match c {
+      '/' => ()
+      '\\' if @event_loop.platform is Windows => ()
+      _ => continue
+    }
+    check_component(path[component_start:i])
+    continue i + 1
+  } nobreak {
+    if component_start < path.length() {
+      check_component(path[component_start:])
+    }
+  }
+  result.to_string()
+}
+
+///|
+/// `dir.open(filename, ..)` open a file under an already-opened directory.
+/// `filename` must be a relative path and will be interpreted relative to `dir`.
+/// `filename` MUST NOT contain any `..` component.
+///
+/// Relative open protects against race condition over base directory renaming.
+/// If the base directory `dir` has been renamed after it was opened,
+/// accessing its child by path may accidentally open unrelated file under a different directory.
+/// `dir.open(..)` always open files under exactly the directory referred to by `dir`.
+///
+/// All other parameters of `dir.open(filename, ..)` has the same semantic as `@fs.open`,
+/// see `@fs.open` for more details.
+pub async fn Directory::open(
+  dir : Directory,
+  filename : StringView,
+  mode~ : Mode,
+  sync~ : SyncMode = NoSync,
+  append~ : Bool = false,
+  create_mode~ : CreateMode = OpenExisting,
+  permission~ : Int32 = 0o644,
+) -> File {
+  let context = "@fs.Directory::open()"
+  dir.open_aux(
+    validate_relative_open_filename(filename, context~),
+    mode~,
+    sync~,
+    append~,
+    create_mode~,
+    permission~,
+    context~,
+  )
+}
+
+///|
+async fn Directory::open_aux(
+  dir : Directory,
+  filename : StringView,
+  mode~ : Mode,
+  sync~ : SyncMode = NoSync,
+  append~ : Bool = false,
+  create_mode~ : CreateMode = OpenExisting,
+  permission~ : Int32 = 0o644,
+  context~ : String,
+) -> File {
+  let access = match mode {
+    ReadOnly => 0
+    WriteOnly => 1
+    ReadWrite => 2
+  }
+  let sync = match sync {
+    NoSync => 0
+    Data => 1
+    Full => 2
+  }
+  let (io, _) = @event_loop.open(
+    parent=dir.io.fd(),
+    filename,
+    access,
+    create=create_mode.to_int(),
+    append~,
+    sync~,
+    mode=permission,
+    context~,
+  )
+  { io, read_buf: @io.ReaderBuffer::new(), }
+}
+
+///|
+/// `dir.remove(filename)` remove a file under an already-opened directory.
+/// `filename` must be a relative path and will be interpreted relative to `dir`.
+/// `filename` MUST NOT contain any `..` component.
+///
+/// Relative removal protects against race condition over base directory renaming.
+/// If the base directory `dir` has been renamed after it was opened,
+/// removing its child by path may accidentally remove unrelated file under a different directory.
+/// `dir.remove(..)` always remove files under exactly the directory referred to by `dir`.
+///
+/// Unless `allow_missing=true` (`false` by default),
+/// an error will be raised if the target file does not exist.
+pub async fn Directory::remove(
+  dir : Directory,
+  path : StringView,
+  allow_missing~ : Bool = false,
+) -> Unit {
+  let context = "@fs.Directory::remove()"
+  dir.remove_aux(
+    validate_relative_open_filename(path, context~),
+    allow_missing~,
+    context~,
+  )
+}
+
+///|
+async fn Directory::remove_aux(
+  dir : Directory,
+  path : StringView,
+  allow_missing~ : Bool,
+  context~ : String,
+) -> Unit {
+  @event_loop.remove(path, parent=dir.io.fd(), context~) catch {
+    @os_error.OSError(_) as err if allow_missing && err.is_ENOENT() => ()
+    err => raise err
+  }
+}
+
+///|
 fn Directory::from_io_handle(io : @event_loop.IoHandle) -> Directory {
+  let buf_len = @cmp.maximum(1024, Directory::min_buffer_size())
   {
     io,
-    buf: FixedArray::make(
-      @cmp.maximum(Directory::min_buffer_size(), 1024),
-      b'\x00',
-    ),
+    buf: @c_buffer.new(buf_len),
+    buf_len,
     offset: 0,
     count: 0,
     job_ret: 0,
@@ -153,39 +345,82 @@ fn Directory::from_io_handle(io : @event_loop.IoHandle) -> Directory {
 }
 
 ///|
-#borrow(buf)
-extern "C" fn Directory::entry_length(
-  buf : FixedArray[Byte],
-  offset : Int,
-) -> Int = "moonbitlang_async_dir_entry_length"
+#cfg(target="native")
+extern "C" fn DirectoryBuffer::entry_length(
+  self : Self,
+  offset : Int32,
+) -> Int32 = "moonbitlang_async_dir_entry_length"
 
 ///|
-#borrow(buf)
-extern "C" fn Directory::entry_name_len(
-  buf : FixedArray[Byte],
-  offset : Int,
-) -> Int = "moonbitlang_async_dir_entry_get_name_len"
+#cfg(target="wasm")
+#unsafe_skip_stub_check
+#borrow(self)
+fn DirectoryBuffer::entry_length(self : Self, offset : Int32) -> Int32 = "moonbitlang/async" "fs/dir_entry_length"
 
 ///|
-#borrow(buf)
-extern "C" fn Directory::entry_name(
-  buf : FixedArray[Byte],
-  offset : Int,
-) -> @c_buffer.Buffer = "moonbitlang_async_dir_entry_get_name"
+#cfg(target="native")
+extern "C" fn DirectoryBuffer::entry_name_len(
+  self : Self,
+  offset : Int32,
+) -> Int32 = "moonbitlang_async_dir_entry_get_name_len"
 
 ///|
-#borrow(buf)
-extern "C" fn Directory::entry_is_dir(
-  buf : FixedArray[Byte],
-  offset : Int,
-) -> Int = "moonbitlang_async_dir_entry_is_dir"
+#cfg(target="wasm")
+#unsafe_skip_stub_check
+#borrow(self)
+fn DirectoryBuffer::entry_name_len(self : Self, offset : Int32) -> Int32 = "moonbitlang/async" "fs/dir_entry_get_name_len"
 
 ///|
-#borrow(buf)
-extern "C" fn Directory::entry_is_hidden(
-  buf : FixedArray[Byte],
-  offset : Int,
+#cfg(target="native")
+extern "C" fn DirectoryBuffer::entry_name_offset(
+  self : Self,
+  offset : Int32,
+) -> Int32 = "moonbitlang_async_dir_entry_get_name_offset"
+
+///|
+#cfg(target="wasm")
+#unsafe_skip_stub_check
+#borrow(self)
+fn DirectoryBuffer::entry_name_offset(self : Self, offset : Int32) -> Int32 = "moonbitlang/async" "fs/dir_entry_get_name_offset"
+
+///|
+#cfg(target="native")
+extern "C" fn DirectoryBuffer::entry_is_dir(
+  self : Self,
+  offset : Int32,
+) -> Int32 = "moonbitlang_async_dir_entry_is_dir"
+
+///|
+#cfg(target="wasm")
+#unsafe_skip_stub_check
+#borrow(self)
+fn DirectoryBuffer::entry_is_dir(self : Self, offset : Int32) -> Int32 = "moonbitlang/async" "fs/dir_entry_is_dir"
+
+///|
+#cfg(target="native")
+extern "C" fn DirectoryBuffer::entry_is_hidden(
+  self : Self,
+  offset : Int32,
 ) -> Bool = "moonbitlang_async_dir_entry_is_hidden"
+
+///|
+#cfg(target="wasm")
+#unsafe_skip_stub_check
+#borrow(self)
+fn DirectoryBuffer::entry_is_hidden(self : Self, offset : Int32) -> Bool = "moonbitlang/async" "fs/dir_entry_is_hidden"
+
+///|
+#cfg(target="native")
+extern "C" fn DirectoryBuffer::entry_file_id(
+  self : Self,
+  offset : Int32,
+) -> UInt64 = "moonbitlang_async_dir_entry_get_file_id"
+
+///|
+#cfg(target="wasm")
+#unsafe_skip_stub_check
+#borrow(self)
+fn DirectoryBuffer::entry_file_id(self : Self, offset : Int32) -> UInt64 = "moonbitlang/async" "fs/dir_entry_get_file_id"
 
 ///|
 #valtype
@@ -194,6 +429,7 @@ pub struct DirectoryEntry {
   /// Indicate whether the directory entry is another directory.
   /// Symbolic links are not treated as directories here.
   is_dir : Bool
+  priv file_id : UInt64
 }
 
 ///|
@@ -211,8 +447,8 @@ pub struct DirectoryEntry {
 /// The file name in the returned directory entry is interpreted as UTF8-encoded on Unix-like systems.
 pub async fn Directory::next(
   dir : Directory,
-  include_hidden? : Bool = true,
-  include_special? : Bool = false,
+  include_hidden~ : Bool = true,
+  include_special~ : Bool = false,
 ) -> DirectoryEntry? {
   dir.next_aux(
     include_special~,
@@ -226,6 +462,7 @@ async fn Directory::next_aux(
   dir : Directory,
   include_hidden~ : Bool,
   include_special~ : Bool,
+  restart~ : Bool = false,
   context~ : String,
 ) -> DirectoryEntry? {
   match dir.state {
@@ -234,7 +471,7 @@ async fn Directory::next_aux(
     NeedMoreEntry => {
       dir.offset = 0
       dir.count = 0
-      dir.job_ret = dir.io.readdir(dir.buf, dir.buf.length(), context~)
+      dir.job_ret = dir.io.readdir(dir.buf.0, dir.buf_len, restart~, context~)
       if dir.job_ret is 0 {
         dir.state = NoMoreEntry
         return None
@@ -243,7 +480,7 @@ async fn Directory::next_aux(
       }
     }
   }
-  let entry_len = Directory::entry_length(dir.buf, dir.offset)
+  let entry_len = dir.buf.entry_length(dir.offset)
   let offset = dir.offset
   dir.offset += entry_len
   dir.count += 1
@@ -255,17 +492,18 @@ async fn Directory::next_aux(
   if need_more_entry {
     dir.state = NeedMoreEntry
   }
-  if !include_hidden && Directory::entry_is_hidden(dir.buf, offset) {
+  if !include_hidden && dir.buf.entry_is_hidden(offset) {
     return dir.next_aux(include_special~, include_hidden~, context~)
   }
   let name = @os_string.decode(
-    Directory::entry_name(dir.buf, offset),
-    len=Directory::entry_name_len(dir.buf, offset),
+    dir.buf.0,
+    offset=offset + dir.buf.entry_name_offset(offset),
+    len=dir.buf.entry_name_len(offset),
   )
   if !include_special && name is ("." | "..") {
     return dir.next_aux(include_special~, include_hidden~, context~)
   }
-  let is_dir = match Directory::entry_is_dir(dir.buf, offset) {
+  let is_dir = match dir.buf.entry_is_dir(offset) {
     0 => false
     1..<_ => true
     _..<0 => {
@@ -278,7 +516,12 @@ async fn Directory::next_aux(
       kind is Directory
     }
   }
-  Some({ name, is_dir })
+  let file_id = dir.buf.entry_file_id(offset)
+  let entry = { name, is_dir, file_id, }
+  // Native file watching consumes this private field. Wasm keeps the same
+  // entry shape even though watch support is not compiled there yet.
+  ignore(entry.file_id)
+  Some(entry)
 }
 
 ///|
@@ -294,8 +537,8 @@ async fn Directory::next_aux(
 /// The returned file names are interpreted as UTF8-encoded on Unix-like systems.
 pub async fn Directory::read_all(
   dir : Directory,
-  include_hidden? : Bool = true,
-  include_special? : Bool = false,
+  include_hidden~ : Bool = true,
+  include_special~ : Bool = false,
 ) -> Array[String] {
   let result = []
   let context = "@fs.Directory::read_all()"
@@ -321,9 +564,9 @@ pub async fn Directory::read_all(
 /// The returned file names are interpreted as UTF8-encoded on Unix-like systems.
 pub async fn readdir(
   path : StringView,
-  include_hidden? : Bool = true,
-  include_special? : Bool = false,
-  sort? : Bool = false,
+  include_hidden~ : Bool = true,
+  include_special~ : Bool = false,
+  sort~ : Bool = false,
 ) -> Array[String] {
   let context = "@fs.readdir()"
   let dir : Directory = opendir_aux(path, context~)
@@ -361,12 +604,12 @@ pub async fn readdir(
 pub async fn walk(
   path : StringView,
   f : async (String, Array[String]) -> Unit,
-  exclude? : (String) -> Bool = _ => false,
-  max_concurrency? : Int = 1000,
-  allow_failure? : Bool = false,
+  exclude~ : (String) -> Bool = _ => false,
+  max_concurrency~ : Int32 = 1000,
+  allow_failure~ : Bool = false,
 ) -> Unit {
   let context = "@fs.walk()"
-  guard max_concurrency > 0
+  guard! max_concurrency > 0
   let sem = @async.Semaphore(max_concurrency)
   @async.with_task_group() <| fn(group) {
     fn handle_path(path : String) {
@@ -376,18 +619,22 @@ pub async fn walk(
         defer sem.release()
         let dir = opendir_aux(path, context~)
         defer dir.close()
+        let sub_dirs = []
         let files = []
         while dir.next_aux(include_hidden=true, include_special=false, context~)
               is Some(ent) {
-          let file_path = if path is [.., '/'] {
-            path + ent.name
-          } else {
-            "\{path}/\{ent.name}"
-          }
           if ent.is_dir {
-            handle_path(file_path)
+            let file_path = if path is [.., '/'] {
+              path + ent.name
+            } else {
+              "\{path}/\{ent.name}"
+            }
+            sub_dirs.push(file_path)
           }
           files.push(ent.name)
+        }
+        for path in sub_dirs {
+          handle_path(path)
         }
         f(path, files)
       }

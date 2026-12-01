@@ -13,7 +13,30 @@
 // limitations under the License.
 
 ///|
-extern "C" fn get_pid() -> UInt = "moonbitlang_async_getpid"
+#cfg(target="native")
+extern "C" fn get_pid() -> UInt32 = "moonbitlang_async_getpid"
 
 ///|
-pub let current_process : UInt = get_pid()
+#cfg(target="wasm")
+#unsafe_skip_stub_check
+fn get_pid() -> UInt32 = "moonbitlang/async" "env_util/getpid"
+
+///|
+#cfg(any(target="native", target="wasm"))
+pub let current_process : UInt32 = get_pid()
+
+///|
+pub using @types {type Platform}
+
+///|
+#cfg(target="native")
+extern "C" fn get_platform() -> Platform = "moonbit_rt_get_platform"
+
+///|
+#cfg(target="wasm")
+#unsafe_skip_stub_check
+fn get_platform() -> Platform = "moonbitlang/async" "runtime/get_platform"
+
+///|
+#cfg(any(target="native", target="wasm"))
+pub let platform : Platform = get_platform()

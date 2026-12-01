@@ -13,7 +13,10 @@
 // limitations under the License.
 
 ///|
-fn log_headers(headers : Map[String, String], logger : &Logger) -> Unit {
+extend Reader with @io.Reader::{read_some, read_all}
+
+///|
+fn log_headers(headers : Headers, logger : &Logger) -> Unit {
   for k, v in headers {
     logger <+ "\{k}: \{v}\n"
   }
@@ -33,7 +36,7 @@ fn log_response(req : Response, logger : &Logger) -> Unit {
 
 ///|
 async test "read_request basic" {
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let (r, w) = @io.pipe()
     root.spawn_bg() <| () => {
@@ -53,8 +56,8 @@ async test "read_request basic" {
     log.to_string(),
     content=(
       #|Get /
-      #|host: x.y.org
-      #|user-agent: MoonBit
+      #|Host: x.y.org
+      #|User-Agent: MoonBit
       #|
     ),
   )
@@ -62,7 +65,7 @@ async test "read_request basic" {
 
 ///|
 async test "read_request fixed body" {
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let (r, w) = @io.pipe()
     root.spawn_bg() <| () => {
@@ -84,17 +87,42 @@ async test "read_request fixed body" {
     log.to_string(),
     content=(
       #|Get /
-      #|host: x.y.org
-      #|user-agent: MoonBit
-      #|content-length: 7
+      #|Host: x.y.org
+      #|User-Agent: MoonBit
+      #|Content-Length: 7
       #|message
     ),
   )
 }
 
 ///|
+async test "read_request fixed body early EOF" {
+  @async.with_task_group() <| root => {
+    let (r, w) = @io.pipe()
+    root.spawn_bg() <| () => {
+      defer w.close()
+      w
+      ..write("GET / HTTP/1.1\r\n")
+      ..write("Host: x.y.org\r\n")
+      ..write("User-Agent: MoonBit\r\n")
+      ..write("Content-Length: 8\r\n\r\n")
+      .write("message")
+    }
+    defer r.close()
+    let input = Reader::new(r)
+    let _request = input.read_request()
+    debug_inspect(
+      @test_util.expect_error_async(() => input.read_all().binary()),
+      content=(
+        #|ReaderClosed
+      ),
+    )
+  }
+}
+
+///|
 async test "read_request chunked" {
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let (r, w) = @io.pipe()
     root.spawn_bg() <| () => {
@@ -120,9 +148,9 @@ async test "read_request chunked" {
     log.to_string(),
     content=(
       #|Get /
-      #|host: x.y.org
-      #|user-agent: MoonBit
-      #|transfer-encoding: chunked
+      #|Host: x.y.org
+      #|User-Agent: MoonBit
+      #|Transfer-Encoding: chunked
       #|abcdabcdefghijklmnop
     ),
   )
@@ -130,7 +158,7 @@ async test "read_request chunked" {
 
 ///|
 async test "read_request stream" {
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let (r, w) = @io.pipe()
     root.spawn_bg() <| () => {
@@ -164,9 +192,9 @@ async test "read_request stream" {
     log.to_string(),
     content=(
       #|Get /
-      #|host: x.y.org
-      #|user-agent: MoonBit
-      #|transfer-encoding: chunked
+      #|Host: x.y.org
+      #|User-Agent: MoonBit
+      #|Transfer-Encoding: chunked
       #|writing data...
       #|received abcd from body
       #|writing data...
@@ -180,7 +208,7 @@ async test "read_request stream" {
 
 ///|
 async test "multiple request" {
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let (r, w) = @io.pipe()
     root.spawn_bg() <| () => {
@@ -221,9 +249,9 @@ async test "multiple request" {
     log.to_string(),
     content=(
       #|Get /
-      #|host: x.y.org
-      #|user-agent: MoonBit
-      #|transfer-encoding: chunked
+      #|Host: x.y.org
+      #|User-Agent: MoonBit
+      #|Transfer-Encoding: chunked
       #|writing data...
       #|writing data...
       #|writing data...
@@ -232,17 +260,40 @@ async test "multiple request" {
       #|=========
       #|
       #|Get /
-      #|host: z.w.org
-      #|user-agent: MoonBit
-      #|content-length: 8
+      #|Host: z.w.org
+      #|User-Agent: MoonBit
+      #|Content-Length: 8
       #|message2
     ),
   )
 }
 
 ///|
+async test "empty header value" {
+  @async.with_task_group() <| root => {
+    let (r, w) = @io.pipe()
+    root.spawn_bg() <| () => {
+      defer w.close()
+      w
+      ..write("GET / HTTP/1.1\r\n")
+      ..write("Empty1:\r\n")
+      .write("Empty2: \r\n\r\n")
+    }
+    defer r.close()
+    let input = Reader::new(r)
+    let request = input.read_request()
+    debug_inspect(
+      request.headers,
+      content=(
+        #|{ "Empty1": "", "Empty2": "" }
+      ),
+    )
+  }
+}
+
+///|
 async test "read_response basic" {
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let (r, w) = @io.pipe()
     root.spawn_bg() <| () => {
@@ -265,7 +316,7 @@ async test "read_response basic" {
     log.to_string(),
     content=(
       #|200 OK
-      #|content-length: 7
+      #|Content-Length: 7
       #|message
     ),
   )
@@ -273,7 +324,7 @@ async test "read_response basic" {
 
 ///|
 async test "read_response passthrough fallback (no length headers)" {
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let (r, w) = @io.pipe()
     root.spawn_bg() <| () => {
@@ -301,8 +352,8 @@ async test "read_response passthrough fallback (no length headers)" {
     log.to_string(),
     content=(
       #|200 OK
-      #|connection: close
-      #|content-type: text/plain
+      #|Connection: close
+      #|Content-Type: text/plain
       #|Hello, World!
     ),
   )
@@ -310,7 +361,7 @@ async test "read_response passthrough fallback (no length headers)" {
 
 ///|
 async test "read_response 204 No Content (no body)" {
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let (r, w) = @io.pipe()
     root.spawn_bg() <| () => {
@@ -338,45 +389,8 @@ async test "read_response 204 No Content (no body)" {
     log.to_string(),
     content=(
       #|204 No Content
-      #|connection: keep-alive
-      #|date: Mon, 15 Feb 2026 00:00:00 GMT
-      #|body: 
-    ),
-  )
-}
-
-///|
-async test "read_response 205 Reset Content (no body)" {
-  let log = StringBuilder::new()
-  @async.with_task_group() <| root => {
-    let (r, w) = @io.pipe()
-    root.spawn_bg() <| () => {
-      defer w.close()
-      w
-      ..write("HTTP/1.1 205 Reset Content\r\n")
-      ..write("Connection: keep-alive\r\n")
-      .write("Date: Mon, 15 Feb 2026 00:00:00 GMT\r\n\r\n")
-      // 205 responses MUST NOT contain a message body
-      // Connection remains open for next request
-    }
-    defer r.close()
-    let input = Reader::new(r)
-    let response = input.read_response(
-      request_method=None,
-      auto_decompress=true,
-    )
-    log_response(response, log)
-    // Body should be Empty, not WaitConnectionClose
-    let body_text = input.read_all().text()
-    log <+ "body: "
-    log.write_string(body_text)
-  }
-  inspect(
-    log.to_string(),
-    content=(
-      #|205 Reset Content
-      #|connection: keep-alive
-      #|date: Mon, 15 Feb 2026 00:00:00 GMT
+      #|Connection: keep-alive
+      #|Date: Mon, 15 Feb 2026 00:00:00 GMT
       #|body: 
     ),
   )
@@ -384,7 +398,7 @@ async test "read_response 205 Reset Content (no body)" {
 
 ///|
 async test "read_response 304 Not Modified (no body)" {
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let (r, w) = @io.pipe()
     root.spawn_bg() <| () => {
@@ -411,9 +425,9 @@ async test "read_response 304 Not Modified (no body)" {
     log.to_string(),
     content=(
       #|304 Not Modified
-      #|connection: keep-alive
-      #|etag: "abc123"
-      #|cache-control: max-age=3600
+      #|Connection: keep-alive
+      #|ETag: "abc123"
+      #|Cache-Control: max-age=3600
       #|body: 
     ),
   )
@@ -421,7 +435,7 @@ async test "read_response 304 Not Modified (no body)" {
 
 ///|
 async test "read_response 100 Continue (no body)" {
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let (r, w) = @io.pipe()
     root.spawn_bg() <| () => {
@@ -453,7 +467,7 @@ async test "read_response 100 Continue (no body)" {
 
 ///|
 async test "read_response CONNECT 200 (no body, tunnel mode)" {
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let (r, w) = @io.pipe()
     root.spawn_bg() <| () => {
@@ -487,7 +501,7 @@ async test "read_response CONNECT 200 (no body, tunnel mode)" {
 
 ///|
 async test "read_response HEAD 200 (no body)" {
-  let log = StringBuilder::new()
+  let log = StringBuilder()
   @async.with_task_group() <| root => {
     let (r, w) = @io.pipe()
     root.spawn_bg() <| () => {
@@ -516,215 +530,27 @@ async test "read_response HEAD 200 (no body)" {
     log.to_string(),
     content=(
       #|200 OK
-      #|content-length: 1234
-      #|content-type: text/html
+      #|Content-Length: 1234
+      #|Content-Type: text/html
       #|body: 
     ),
   )
 }
 
 ///|
-test "should_read_body_until_close - true cases" {
-  let headers_no_length : Map[String, String] = {}
-
-  // 200 OK with no length headers
-  inspect(
-    should_read_body_until_close(200, headers_no_length, Empty, None),
-    content="true",
-  )
-
-  // 201 Created with no length headers
-  inspect(
-    should_read_body_until_close(201, headers_no_length, Empty, None),
-    content="true",
-  )
-
-  // 202 Accepted with no length headers
-  inspect(
-    should_read_body_until_close(202, headers_no_length, Empty, None),
-    content="true",
-  )
-
-  // 203 with no length headers
-  inspect(
-    should_read_body_until_close(203, headers_no_length, Empty, None),
-    content="true",
-  )
-
-  // 3xx (except 304) with no length headers
-  inspect(
-    should_read_body_until_close(301, headers_no_length, Empty, None),
-    content="true",
-  )
-
-  inspect(
-    should_read_body_until_close(302, headers_no_length, Empty, None),
-    content="true",
-  )
-
-  // 4xx with no length headers
-  inspect(
-    should_read_body_until_close(404, headers_no_length, Empty, None),
-    content="true",
-  )
-
-  // 5xx with no length headers
-  inspect(
-    should_read_body_until_close(500, headers_no_length, Empty, None),
-    content="true",
-  )
-}
-
-///|
-test "should_read_body_until_close - false cases (bodyless status codes)" {
-  let headers_no_length : Map[String, String] = {}
-
-  // 1xx informational responses
-  inspect(
-    should_read_body_until_close(100, headers_no_length, Empty, None),
-    content="false",
-  )
-
-  inspect(
-    should_read_body_until_close(101, headers_no_length, Empty, None),
-    content="false",
-  )
-
-  inspect(
-    should_read_body_until_close(199, headers_no_length, Empty, None),
-    content="false",
-  )
-
-  // 204 No Content
-  inspect(
-    should_read_body_until_close(204, headers_no_length, Empty, None),
-    content="false",
-  )
-
-  // 205 Reset Content
-  inspect(
-    should_read_body_until_close(205, headers_no_length, Empty, None),
-    content="false",
-  )
-
-  // 304 Not Modified
-  inspect(
-    should_read_body_until_close(304, headers_no_length, Empty, None),
-    content="false",
-  )
-}
-
-///|
-test "should_read_body_until_close - false cases (headers present)" {
-  // Content-Length present
-  let headers_with_length : Map[String, String] = { "content-length": "42" }
-  inspect(
-    should_read_body_until_close(200, headers_with_length, Empty, None),
-    content="false",
-  )
-
-  // Transfer-Encoding present
-  let headers_with_transfer : Map[String, String] = {
-    "transfer-encoding": "chunked",
-  }
-  inspect(
-    should_read_body_until_close(200, headers_with_transfer, Empty, None),
-    content="false",
-  )
-
-  // Both present
-  let headers_with_both : Map[String, String] = {
-    "content-length": "42",
-    "transfer-encoding": "chunked",
-  }
-  inspect(
-    should_read_body_until_close(200, headers_with_both, Empty, None),
-    content="false",
-  )
-}
-
-///|
-test "should_read_body_until_close - false cases (body already determined)" {
-  let headers_no_length : Map[String, String] = {}
-
-  // Body is Fixed (already determined by Content-Length)
-  inspect(
-    should_read_body_until_close(200, headers_no_length, Fixed(42), None),
-    content="false",
-  )
-
-  // Body is Chunked (already determined by Transfer-Encoding)
-  inspect(
-    should_read_body_until_close(200, headers_no_length, Chunked(0), None),
-    content="false",
-  )
-
-  // Body is PassThrough (already set)
-  inspect(
-    should_read_body_until_close(200, headers_no_length, PassThrough, None),
-    content="false",
-  )
-}
-
-///|
-test "should_read_body_until_close - false cases (CONNECT requests)" {
-  let headers_no_length : Map[String, String] = {}
-
-  // Successful CONNECT (2xx) responses become tunnels with no HTTP body
-  inspect(
-    should_read_body_until_close(200, headers_no_length, Empty, Some(Connect)),
-    content="false",
-  )
-
-  inspect(
-    should_read_body_until_close(201, headers_no_length, Empty, Some(Connect)),
-    content="false",
-  )
-
-  inspect(
-    should_read_body_until_close(299, headers_no_length, Empty, Some(Connect)),
-    content="false",
-  )
-
-  // Failed CONNECT (non-2xx) should follow normal rules
-  // 4xx error responses can have a body
-  inspect(
-    should_read_body_until_close(400, headers_no_length, Empty, Some(Connect)),
-    content="true",
-  )
-
-  inspect(
-    should_read_body_until_close(502, headers_no_length, Empty, Some(Connect)),
-    content="true",
-  )
-}
-
-///|
-test "should_read_body_until_close - false cases (HEAD requests)" {
-  let headers_no_length : Map[String, String] = {}
-
-  // HEAD responses never have a message body, regardless of status code
-  inspect(
-    should_read_body_until_close(200, headers_no_length, Empty, Some(Head)),
-    content="false",
-  )
-
-  inspect(
-    should_read_body_until_close(404, headers_no_length, Empty, Some(Head)),
-    content="false",
-  )
-
-  inspect(
-    should_read_body_until_close(500, headers_no_length, Empty, Some(Head)),
-    content="false",
-  )
-
-  // Even with Content-Length header, HEAD should not read body
-  let headers_with_length : Map[String, String] = { "content-length": "42" }
-  inspect(
-    should_read_body_until_close(200, headers_with_length, Empty, Some(Head)),
-    content="false",
-  )
+test "should_not_have_body" {
+  inspect(should_not_have_body(None, 103), content="true")
+  inspect(should_not_have_body(None, 200), content="false")
+  inspect(should_not_have_body(None, 204), content="true")
+  inspect(should_not_have_body(None, 205), content="false")
+  inspect(should_not_have_body(None, 304), content="true")
+  inspect(should_not_have_body(None, 404), content="false")
+  inspect(should_not_have_body(Some(Head), 200), content="true")
+  inspect(should_not_have_body(Some(Head), 404), content="true")
+  inspect(should_not_have_body(Some(Head), 404), content="true")
+  inspect(should_not_have_body(Some(Connect), 100), content="true")
+  inspect(should_not_have_body(Some(Connect), 200), content="true")
+  inspect(should_not_have_body(Some(Connect), 404), content="false")
 }
 
 ///|
@@ -760,6 +586,75 @@ async test "gzip split between chunks" {
     inspect(response.code, content="200")
     inspect(
       r.read_all().text(),
+      content=(
+        #|A simple message to compress
+      ),
+    )
+  }
+}
+
+///|
+async test "fixed length gzip direct bytes one byte reads" {
+  // This gzip stream reaches a state where the decoder can emit one more
+  // byte from an already-decoded match copy without consuming new input.
+  let compressed : Bytes = [
+    // Gzip header (10 bytes) ends at 0x03.
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+    // Deflate payload starts here. This fixed-Huffman block is the interesting
+    // part: it sets up a match copy that outlives the first 1-byte read.
+     0x4b, 0x4c, 0x4a, 0x4e, 0x24, 0x84, 0x00, 0xea, 0x16,
+    // Gzip trailer starts here: CRC32 little-endian.
+     0x01, 0xf1, 0x24,
+    // ISIZE little-endian.
+     0x00, 0x00, 0x00,
+  ]
+  let (r, w) = @io.pipe()
+  @async.with_task_group() <| group => {
+    group.spawn_bg() <| () => {
+      defer w.close()
+      w
+      ..write("HTTP/1.1 200 OK\r\n")
+      ..write("Content-Length: \{compressed.length()}\r\n")
+      ..write("Content-Encoding: gzip\r\n")
+      .write("\r\n")
+      w.write(compressed)
+    }
+    defer r.close()
+    let input = Reader::new(r)
+    let response = input.read_response(
+      request_method=None,
+      auto_decompress=true,
+    )
+    inspect(response.code, content="200")
+    let output = FixedArray::make(1, b'\x00')
+    while input._direct_read(output, offset=0, max_len=1) > 0 {
+
+    }
+    inspect(true, content="true")
+  }
+}
+
+///|
+async test "close-delimited gzip" {
+  let (r, w) = @io.pipe()
+  @async.with_task_group() <| group => {
+    group.spawn_bg() <| () => {
+      defer w.close()
+      w
+      ..write("HTTP/1.1 200 OK\r\n")
+      ..write("Content-Encoding: gzip\r\n")
+      .write("\r\n")
+      @gzip_stream.Encoder(w)..write("A simple message to compress").end()
+    }
+    defer r.close()
+    let input = Reader::new(r)
+    let response = input.read_response(
+      request_method=None,
+      auto_decompress=true,
+    )
+    inspect(response.code, content="200")
+    inspect(
+      input.read_all().text(),
       content=(
         #|A simple message to compress
       ),
@@ -840,6 +735,140 @@ async test "read_response parse cookie" {
         #|    extensions: ["ExtNoArg", "ExtWithArg=xxx"],
         #|  },
         #|]
+      ),
+    )
+  }
+}
+
+///|
+async test "read_response ignores malformed Set-Cookie" {
+  @async.with_task_group() <| group => {
+    let (r, w) = @io.pipe()
+    group.spawn_bg() <| () => {
+      defer w.close()
+      w
+      ..write("HTTP/1.1 200 OK\r\n")
+      ..write("Set-Cookie: nameless\r\n")
+      ..write("Set-Cookie: Cookie1=value1; Max-Age=soon\r\n")
+      .write("Content-Length: 2\r\n\r\nok")
+    }
+    defer r.close()
+    let input = Reader::new(r)
+    let response = input.read_response(
+      request_method=None,
+      auto_decompress=true,
+    )
+    inspect(response.code, content="200")
+    debug_inspect(
+      response.cookies.map(cookie => (cookie.name, cookie.max_age)),
+      content=(
+        #|[("Cookie1", None)]
+      ),
+    )
+    inspect(input.read_all().text(), content="ok")
+  }
+}
+
+///|
+async test "chunk extension" {
+  @async.with_task_group() <| root => {
+    let (r, w) = @io.pipe()
+    root.spawn_bg() <| () => {
+      defer w.close()
+      w
+      ..write("HTTP/1.1 200 OK\r\n")
+      ..write("Transfer-Encoding: chunked\r\n")
+      ..write("\r\n")
+      ..write("4;single_no_payload\r\nabcd\r\n")
+      ..write("4;single_token_payload = value\r\nxyzw\r\n")
+      ..write("4; single_quoted_payload=\"quoted\\\"\\\\\"\r\n1234\r\n")
+      ..write("4;p1 ;p2=value; p3;p4=\"quoted\\\"\\\\\"\r\nABCD\r\n")
+      ..write("0;last\r\n")
+      .write("\r\n")
+    }
+    defer r.close()
+    let input = Reader::new(r)
+    // first message
+    let response = input.read_response(
+      request_method=None,
+      auto_decompress=true,
+    )
+    inspect(response.code, content="200")
+    debug_inspect(input.trailer, content="None")
+    inspect(input.read_all().text(), content="abcdxyzw1234ABCD")
+  }
+}
+
+///|
+async test "fixed length early EOF" {
+  @async.with_task_group() <| group => {
+    let (r, w) = @io.pipe()
+    group.spawn_bg() <| () => {
+      defer w.close()
+      w
+      ..write("GET / HTTP/1.1\r\n")
+      ..write("Host: x.y.org\r\n")
+      ..write("User-Agent: MoonBit\r\n")
+      ..write("Content-Length: 42\r\n\r\n")
+      .write("abcd")
+    }
+    defer r.close()
+    let input = Reader::new(r)
+    let _ = input.read_request()
+    inspect(
+      @test_util.expect_error_async(() => input.read_all().text()),
+      content=(
+        #|ReaderClosed
+      ),
+    )
+  }
+}
+
+///|
+async test "chunked early EOF: within chunk" {
+  @async.with_task_group() <| group => {
+    let (r, w) = @io.pipe()
+    group.spawn_bg() <| () => {
+      defer w.close()
+      w
+      ..write("GET / HTTP/1.1\r\n")
+      ..write("Host: x.y.org\r\n")
+      ..write("User-Agent: MoonBit\r\n")
+      ..write("Transfer-Encoding: chunked\r\n\r\n")
+      .write("10\r\nabcd")
+    }
+    defer r.close()
+    let input = Reader::new(r)
+    let _ = input.read_request()
+    inspect(
+      @test_util.expect_error_async(() => input.read_all().text()),
+      content=(
+        #|ReaderClosed
+      ),
+    )
+  }
+}
+
+///|
+async test "chunked early EOF: chunk boundary" {
+  @async.with_task_group() <| group => {
+    let (r, w) = @io.pipe()
+    group.spawn_bg() <| () => {
+      defer w.close()
+      w
+      ..write("GET / HTTP/1.1\r\n")
+      ..write("Host: x.y.org\r\n")
+      ..write("User-Agent: MoonBit\r\n")
+      ..write("Transfer-Encoding: chunked\r\n\r\n")
+      .write("4\r\nabcd\r\n")
+    }
+    defer r.close()
+    let input = Reader::new(r)
+    let _ = input.read_request()
+    inspect(
+      @test_util.expect_error_async(() => input.read_all().text()),
+      content=(
+        #|ReaderClosed
       ),
     )
   }

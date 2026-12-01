@@ -18,7 +18,7 @@ struct Options {
 }
 
 ///|
-fn line_prefix(line_no : Int) -> String {
+fn line_prefix(line_no : Int32) -> String {
   let n = if line_no < 10 { "0\{line_no}" } else { "\{line_no}" }
   "L\{n}: "
 }
@@ -80,11 +80,7 @@ async fn main {
       ),
     ],
     positionals=[
-      PositionArg(
-        "file",
-        about="file to process",
-        num_args=@argparse.ValueRange(lower=0),
-      ),
+      PositionArg("file", about="file to process", num_args=ValueRange(lower=0)),
     ],
   ).parse()
   let options : Options = {

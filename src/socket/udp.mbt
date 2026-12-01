@@ -45,31 +45,22 @@ pub async fn UdpClient::UdpClient(addr : Addr) -> UdpClient {
   let context = "@socket.UdpClient::new()"
   let family = addr.family()
   let sock = make_udp_socket(family, multicast=false, context~)
-  let io = @event_loop.IoHandle::from_fd(sock, kind=Socket)
-  try {
-    let dst_addr = if addr.is_multicast() {
-      if @event_loop.IS_WINDOWS {
-        let local_addr = match family {
-          IPv4 => ipv4_any
-          IPv6 => ipv6_any
-        }
-        io.bind(local_addr.0, context~)
-      }
-      Some(addr)
-    } else if 0 != connect_ffi(sock, addr) {
-      @os_error.check_errno(context)
-      None
-    } else {
-      None
+  let io = @event_loop.IoHandle::from_fd(sock, kind=Socket, read_only=true)
+  errdefer io.close()
+  let dst_addr = if addr.is_multicast() {
+    if @event_loop.platform is Windows {
+      let local_addr = Addr::any(family)
+      io.bind(local_addr.0, context~)
     }
-    let local_addr = getsockname(sock, family, context~)
-    { io, addr: local_addr, dst_addr }
-  } catch {
-    err => {
-      io.close()
-      raise err
-    }
+    Some(addr)
+  } else if 0 != connect_ffi(sock, addr) {
+    @os_error.check_errno(context)
+    None
+  } else {
+    None
   }
+  let local_addr = getsockname(sock, family, context~)
+  { io, addr: local_addr, dst_addr, }
 }
 
 ///|
@@ -98,7 +89,7 @@ pub fn UdpClient::set_multicast_interface(
   addr : Addr,
 ) -> Unit raise {
   let context = "@socket.UdpClient::set_multicast_interface()"
-  guard self.addr.family() is IPv4
+  guard! self.addr.family() is IPv4
   guard addr.family() is IPv4 else {
     raise Failure::Failure("\{context}: expected IPv4 address")
   }
@@ -116,7 +107,7 @@ pub fn UdpClient::set_multicast_interface_v6(
   self : UdpClient,
   interface : String,
 ) -> Unit raise {
-  guard self.addr.family() is IPv6
+  guard! self.addr.family() is IPv6
   let context = "@socket.UdpClient::set_multicast_interface_v6()"
   set_multicast_interface_v6(
     self.io.fd(),
@@ -129,7 +120,10 @@ pub fn UdpClient::set_multicast_interface_v6(
 /// Set the multicast TTL (or hop limit for IPv6) for this client.
 /// `ttl=0` means packet never goes out of local machine.
 /// `ttl=1` means packet never goes out of local subnet.
-pub fn UdpClient::set_multicast_ttl(self : UdpClient, ttl : Int) -> Unit raise {
+pub fn UdpClient::set_multicast_ttl(
+  self : UdpClient,
+  ttl : Int32,
+) -> Unit raise {
   set_multicast_ttl(
     self.io.fd(),
     ttl,
@@ -217,33 +211,41 @@ pub fn UdpServer::fd(self : UdpServer) -> @fd_util.Fd {
 /// the server should be bound to `0.0.0.0` or `[::]`.
 /// DO NOT bind the server to a multicast address: this is not supported on Windows.
 /// For multicast-only servers, use `UdpServer::multicast()` instead.
+///
+/// If `reuse_port_lb` is `true` (`false` by default), `SO_REUSEPORT` is enabled
+/// so several sockets — typically one per worker process — can bind the same
+/// address at once while the kernel load-balances incoming datagrams across
+/// them, keeping datagrams from one peer address on one socket while the set of
+/// bound sockets stays the same.
+///
+/// As with `TcpServer`, the load-balancing semantic is Linux-only, so
+/// `reuse_port_lb` takes effect only on Linux, including Wasm hosted by Moonrun
+/// on Linux, and is ignored everywhere else (BSD, MacOS, Windows).
 #alias(new, deprecated)
 pub async fn UdpServer::UdpServer(
   addr : Addr,
-  dual_stack? : Bool = true,
+  dual_stack~ : Bool = true,
+  reuse_port_lb~ : Bool = false,
 ) -> UdpServer {
   let context = "@socket.UdpServer::new()"
   let family = addr.family()
   let sock = make_udp_socket(family, multicast=false, context~)
   let io = @event_loop.IoHandle::from_fd(sock, kind=Socket)
-  try {
-    if addr.is_ipv6() && addr.is_ipv6_wildcard() {
-      if 0 != set_ipv6_only(sock, !dual_stack) {
-        @os_error.check_errno(context)
-      }
-    }
-    io.bind(addr.0, context~)
-    // If `addr` specifies zero as the listen port,
-    // the OS will assign a random port for us,
-    // in this case, we need to retrieve the actual port via `getsockname`.
-    let addr = getsockname(sock, family, context~)
-    { io, addr, is_multicast_only: false }
-  } catch {
-    err => {
-      io.close()
-      raise err
+  errdefer io.close()
+  if addr.is_ipv6() && addr.is_ipv6_wildcard() {
+    if 0 != set_ipv6_only(sock, !dual_stack) {
+      @os_error.check_errno(context)
     }
   }
+  if @event_loop.platform is Linux && reuse_port_lb {
+    guard allow_reuse_port(sock) >= 0 else { @os_error.check_errno(context) }
+  }
+  io.bind(addr.0, context~)
+  // If `addr` specifies zero as the listen port,
+  // the OS will assign a random port for us,
+  // in this case, we need to retrieve the actual port via `getsockname`.
+  let addr = getsockname(sock, family, context~)
+  { io, addr, is_multicast_only: false, }
 }
 
 ///|
@@ -268,7 +270,7 @@ pub async fn UdpServer::UdpServer(
 /// There is no simple way to implement multicast-only IPv6 socket on Linux/MacOS.
 pub async fn UdpServer::multicast(
   multi_addr : Addr,
-  interface_addr? : Addr = Addr::new(0, 0),
+  interface_addr~ : Addr = Addr::new(0, 0),
 ) -> UdpServer {
   let context = "@socket.UdpServer::multicast()"
   let family = multi_addr.family()
@@ -277,25 +279,19 @@ pub async fn UdpServer::multicast(
   }
   let sock = make_udp_socket(family, multicast=true, context~)
   let io = @event_loop.IoHandle::from_fd(sock, kind=Socket)
-  try {
-    if @event_loop.IS_WINDOWS {
-      let local_addr = Addr::new(0, multi_addr.port())
-      io.bind(local_addr.0, context~)
-    } else {
-      io.bind(multi_addr.0, context~)
-    }
-    join_multicast_group(sock, multi_addr, interface_addr, context~)
-    // If `addr` specifies zero as the listen port,
-    // the OS will assign a random port for us,
-    // in this case, we need to retrieve the actual port via `getsockname`.
-    let addr = getsockname(sock, family, context~)
-    { io, addr, is_multicast_only: true }
-  } catch {
-    err => {
-      io.close()
-      raise err
-    }
+  errdefer io.close()
+  if @event_loop.platform is Windows {
+    let local_addr = Addr::new(0, multi_addr.port())
+    io.bind(local_addr.0, context~)
+  } else {
+    io.bind(multi_addr.0, context~)
   }
+  join_multicast_group(sock, multi_addr, interface_addr, context~)
+  // If `addr` specifies zero as the listen port,
+  // the OS will assign a random port for us,
+  // in this case, we need to retrieve the actual port via `getsockname`.
+  let addr = getsockname(sock, family, context~)
+  { io, addr, is_multicast_only: true, }
 }
 
 ///|
@@ -313,7 +309,7 @@ pub fn UdpServer::set_multicast_interface(
   self : UdpServer,
   addr : Addr,
 ) -> Unit raise {
-  guard self.addr.family() is IPv4
+  guard! self.addr.family() is IPv4
   set_multicast_interface(
     self.io.fd(),
     addr,
@@ -332,7 +328,7 @@ pub fn UdpServer::set_multicast_interface_v6(
   self : UdpServer,
   interface : String,
 ) -> Unit raise {
-  guard self.addr.family() is IPv6
+  guard! self.addr.family() is IPv6
   let context = "@socket.UdpServer::set_multicast_interface_v6()"
   set_multicast_interface_v6(
     self.io.fd(),
@@ -345,7 +341,10 @@ pub fn UdpServer::set_multicast_interface_v6(
 /// Set the multicast TTL (or hop limit for IPv6) for this client.
 /// `ttl=0` means packet never goes out of local machine.
 /// `ttl=1` means packet never goes out of local subnet.
-pub fn UdpServer::set_multicast_ttl(self : UdpServer, ttl : Int) -> Unit raise {
+pub fn UdpServer::set_multicast_ttl(
+  self : UdpServer,
+  ttl : Int32,
+) -> Unit raise {
   set_multicast_ttl(
     self.io.fd(),
     ttl,
@@ -394,7 +393,7 @@ pub fn UdpServer::set_multicast_loopback(
 pub fn UdpServer::join_multicast_group(
   self : UdpServer,
   multi_addr : Addr,
-  interface_addr? : Addr = Addr::new(0, 0),
+  interface_addr~ : Addr = Addr::new(0, 0),
 ) -> Unit raise {
   let context = "@socket.UdpServer::join_multicast_group()"
   guard self.addr.family() is IPv4 else { abort("\{context} is IPv4 only") }
@@ -426,7 +425,7 @@ pub fn UdpServer::join_multicast_group(
 pub fn UdpServer::join_multicast_group_v6(
   self : UdpServer,
   multi_addr : Addr,
-  interface? : String = "0",
+  interface~ : String = "0",
 ) -> Unit raise {
   let context = "@socket.UdpServer::join_multicast_group_v6()"
   guard self.addr.family() is IPv6 else { abort("\{context} is IPv6 only") }
@@ -458,10 +457,10 @@ pub fn UdpServer::join_multicast_group_v6(
 pub async fn UdpClient::recv(
   self : UdpClient,
   buf : FixedArray[Byte],
-  offset? : Int = 0,
-  max_len? : Int = buf.length() - offset,
-) -> Int {
-  self.io.read(buf, offset~, len=max_len, context="@socket.UdpClient::recv")
+  offset~ : Int32 = 0,
+  max_len~ : Int32 = buf.length() - offset,
+) -> Int32 {
+  self.io.read(buf, offset~, len=max_len, context="@socket.UdpClient::recv()")
 }
 
 ///|
@@ -471,9 +470,9 @@ pub async fn UdpClient::recv(
 pub async fn UdpClient::recvfrom(
   self : UdpClient,
   buf : FixedArray[Byte],
-  offset? : Int = 0,
-  max_len? : Int = buf.length() - offset,
-) -> (Int, Addr) {
+  offset~ : Int32 = 0,
+  max_len~ : Int32 = buf.length() - offset,
+) -> (Int32, Addr) {
   // Create a big enough Addr to hold both IPv4 and IPv6 address
   let addr = Addr::empty(self.addr.family())
   let n_read = self.io.recvfrom(
@@ -481,7 +480,7 @@ pub async fn UdpClient::recvfrom(
     offset~,
     len=max_len,
     addr=addr.0,
-    context="@socket.UdpClient::recvfrom",
+    context="@socket.UdpClient::recvfrom()",
   )
   (n_read, addr)
 }
@@ -503,9 +502,9 @@ pub async fn UdpClient::recvfrom(
 pub async fn UdpServer::recvfrom(
   self : UdpServer,
   buf : FixedArray[Byte],
-  offset? : Int = 0,
-  max_len? : Int = buf.length() - offset,
-) -> (Int, Addr) {
+  offset~ : Int32 = 0,
+  max_len~ : Int32 = buf.length() - offset,
+) -> (Int32, Addr) {
   // Create a big enough Addr to hold both IPv4 and IPv6 address
   let addr = Addr::empty(self.addr.family())
   let n_read = self.io.recvfrom(
@@ -513,7 +512,7 @@ pub async fn UdpServer::recvfrom(
     offset~,
     len=max_len,
     addr=addr.0,
-    context="@socket.UdpServer::recvfrom",
+    context="@socket.UdpServer::recvfrom()",
   )
   (n_read, addr)
 }
@@ -529,8 +528,8 @@ pub async fn UdpServer::recvfrom(
 pub async fn UdpClient::send(
   self : UdpClient,
   buf : Bytes,
-  offset? : Int = 0,
-  len? : Int = buf.length() - offset,
+  offset~ : Int32 = 0,
+  len~ : Int32 = buf.length() - offset,
 ) -> Unit {
   let context = "@socket.UdpClient::send()"
   let _ = match self.dst_addr {
@@ -551,8 +550,8 @@ pub async fn UdpServer::sendto(
   self : UdpServer,
   buf : Bytes,
   addr : Addr,
-  offset? : Int = 0,
-  len? : Int = buf.length() - offset,
+  offset~ : Int32 = 0,
+  len~ : Int32 = buf.length() - offset,
 ) -> Unit {
   guard !self.is_multicast_only else {
     raise Failure::Failure(
@@ -564,7 +563,7 @@ pub async fn UdpServer::sendto(
     offset~,
     len~,
     addr=addr.0,
-    context="@socket.UdpServer::sendto",
+    context="@socket.UdpServer::sendto()",
   )
   |> ignore
 }

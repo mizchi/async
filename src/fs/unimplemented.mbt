@@ -14,15 +14,19 @@
 
 ///|
 /// This package currently does not support JavaScript backend
-#cfg(not(target="native"))
+#cfg(not(any(target="native", target="wasm")))
 #coverage.skip
 pub let unimplemented : Unit = {
+  let _ : (@random.Rand) -> Unit = ignore
+  ignore(@int.MAX_VALUE)
+  ignore(@cmp.minimum(0, 0))
   ignore(@io.pipe)
   ignore(@async.sleep)
   ignore(@event_loop.Timer::new)
   ignore(@os_error.unimplemented)
   ignore(@fd_util.unimplemented)
   ignore(@os_string.unimplemented)
-  ignore(@env_util.unimplemented)
+  ignore((_ : @env_util.Platform) => ())
   ignore(@c_buffer.unimplemented)
+  ignore(@coroutine.pause)
 }

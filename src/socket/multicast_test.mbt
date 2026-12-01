@@ -115,32 +115,28 @@ async test "multicast no loopback" {
         let (n, _) = server.recvfrom(buf)
         let data = buf.unsafe_reinterpret_as_bytes()[:n]
         log.push("server received: \{@utf8.decode(data)}")
+        if @event_loop.platform is Windows {
+          server.set_multicast_loopback(false)
+        }
       }
     }
     let client = @socket.UdpClient(
       @socket.Addr::parse("239.0.0.1:\{server.addr.port()}"),
     )
     defer client.close()
-    @async.sleep(200)
-    if @event_loop.IS_WINDOWS {
-      server.set_multicast_loopback(false)
-    } else {
-      client.set_multicast_loopback(false)
-    }
     client.set_multicast_ttl(0)
     log.push("client sending: abcd")
     let _ = client.send(b"abcd")
-    if @event_loop.IS_WINDOWS {
-      server.set_multicast_loopback(true)
-    } else {
-      client.set_multicast_loopback(true)
+    if !(@event_loop.platform is Windows) {
+      client.set_multicast_loopback(false)
     }
+    @async.sleep(200)
     log.push("client sending: xyzw")
     let _ = client.send(b"xyzw")
     @async.sleep(200)
   }
   json_inspect(log, content=[
-    "client sending: abcd", "client sending: xyzw", "server received: xyzw",
+    "client sending: abcd", "server received: abcd", "client sending: xyzw",
   ])
 }
 
@@ -156,15 +152,18 @@ async test "multicast discovery then unicast v6" {
     defer server.close()
     let port = server.addr.port()
     let multicast_addr = @socket.Addr::parse("[ff02::1]:\{server.addr.port()}")
-    server.join_multicast_group_v6(multicast_addr, interface=test_interface)
+    server.join_multicast_group_v6(
+      multicast_addr,
+      interface=test_interface.force(),
+    )
     server.set_multicast_ttl(0)
     group.spawn_bg() <| () => {
       let client = @socket.UdpClient(
-        @socket.Addr::parse("[ff02::1%\{test_interface}]:\{port}"),
+        @socket.Addr::parse("[ff02::1%\{test_interface.force()}]:\{port}"),
       )
       defer client.close()
       client.set_multicast_ttl(0)
-      client.set_multicast_interface_v6(test_interface)
+      client.set_multicast_interface_v6(test_interface.force())
       @async.sleep(150)
       log.push("client sending discovery packet")
       let _ = client.send(b"anybody here?")
@@ -210,38 +209,38 @@ async test "multicast no loopback v6" {
     let multicast_addr = @socket.Addr::parse("[ff02::1]:\{port}")
     group.spawn_bg(no_wait=true) <| () => {
       defer server.close()
-      server.join_multicast_group_v6(multicast_addr, interface=test_interface)
+      server.join_multicast_group_v6(
+        multicast_addr,
+        interface=test_interface.force(),
+      )
       let buf = FixedArray::make(1024, b'\x00')
       for ;; {
         let (n, _) = server.recvfrom(buf)
         let data = buf.unsafe_reinterpret_as_bytes()[:n]
         log.push("server received: \{@utf8.decode(data)}")
+        if @event_loop.platform is Windows {
+          server.set_multicast_loopback(false)
+        }
       }
     }
     let client = @socket.UdpClient(
-      @socket.Addr::parse("[ff02::1%\{test_interface}]:\{port}"),
+      @socket.Addr::parse("[ff02::1%\{test_interface.force()}]:\{port}"),
     )
     defer client.close()
     @async.sleep(200)
-    client.set_multicast_interface_v6(test_interface)
+    client.set_multicast_interface_v6(test_interface.force())
     client.set_multicast_ttl(0)
-    if @event_loop.IS_WINDOWS {
-      server.set_multicast_loopback(false)
-    } else {
-      client.set_multicast_loopback(false)
-    }
     log.push("client sending: abcd")
     let _ = client.send(b"abcd")
-    if @event_loop.IS_WINDOWS {
-      server.set_multicast_loopback(true)
-    } else {
-      client.set_multicast_loopback(true)
+    if !(@event_loop.platform is Windows) {
+      client.set_multicast_loopback(false)
     }
+    @async.sleep(200)
     log.push("client sending: xyzw")
     let _ = client.send(b"xyzw")
     @async.sleep(200)
   }
   json_inspect(log, content=[
-    "client sending: abcd", "client sending: xyzw", "server received: xyzw",
+    "client sending: abcd", "server received: abcd", "client sending: xyzw",
   ])
 }

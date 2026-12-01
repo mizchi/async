@@ -33,7 +33,7 @@ async test "passthrough mode" {
         log.push("server received: \{packet}")
       }
     }
-    let client = @http.Client("http://localhost:\{server_addr.port()}")
+    let client = @http.Client("http://127.0.0.1:\{server_addr.port()}")
     defer client.close()
     let response = client..request(Connect, "/path").end_request()
     inspect(response.code, content="200")
@@ -85,6 +85,10 @@ async fn handle_connect(
     conn..send_response(400, "BadRequest").end_response()
     return
   }
+  guard request.headers.get("Host") is Some(host) && host == request.path else {
+    conn..send_response(400, "BadRequest").end_response()
+    return
+  }
   guard request.path.rev_find(":") is Some(index) else {
     conn..send_response(400, "BadRequest").end_response()
     return
@@ -94,10 +98,11 @@ async fn handle_connect(
     let port = @string.parse_int(request.path[index + 1:])
     @socket.Tcp::connect_to_host(host, port~)
   } catch {
-    err => {
+    err if !@async.is_being_cancelled() => {
       conn..send_response(502, "BadGateway").end_response()
       raise err
     }
+    err => raise err
   }
   defer client.close()
   log.push("proxy server: connected to \{request.path} successfully")
@@ -122,7 +127,7 @@ async test "proxied https request" {
     }
     let (_, result) = @http.get(
       "https://www.moonbitlang.com",
-      proxy=@http.Client("http://localhost:\{port}"),
+      proxy=Client("http://127.0.0.1:\{port}"),
     )
     assert_true(result.text().has_prefix("<!doctype html>"))
   }
@@ -144,7 +149,7 @@ async test "proxied http request" {
     }
     let (_, result) = @http.get(
       "http://www.example.org",
-      proxy=@http.Client("http://localhost:\{port}"),
+      proxy=Client("http://127.0.0.1:\{port}"),
     )
     assert_true(result.text().has_prefix("<!doctype html>"))
   }
@@ -180,20 +185,20 @@ async test "proxied misc request" {
       })
     }
     async fn proxy() {
-      @http.Client("http://localhost:\{proxy_server_addr.port()}")
+      @http.Client("http://127.0.0.1:\{proxy_server_addr.port()}")
     }
 
-    let _ = @http.get("http://localhost:\{port}", proxy=proxy())
-    let _ = @http.put("http://localhost:\{port}", "abcd", proxy=proxy())
-    let _ = @http.post("http://localhost:\{port}", "efgh", proxy=proxy())
+    let _ = @http.get("http://127.0.0.1:\{port}", proxy=proxy())
+    let _ = @http.put("http://127.0.0.1:\{port}", "abcd", proxy=proxy())
+    let _ = @http.post("http://127.0.0.1:\{port}", "efgh", proxy=proxy())
   }
   for i in 0..<log.length() {
     log[i] = log[i].replace_all(old=":\{port}", new=":XXXXX")
   }
   json_inspect(log, content=[
-    "proxy server: connected to localhost:XXXXX successfully", "target server: received request Get / ",
-    "proxy server: connected to localhost:XXXXX successfully", "target server: received request Put / abcd",
-    "proxy server: connected to localhost:XXXXX successfully", "target server: received request Post / efgh",
+    "proxy server: connected to 127.0.0.1:XXXXX successfully", "target server: received request Get / ",
+    "proxy server: connected to 127.0.0.1:XXXXX successfully", "target server: received request Put / abcd",
+    "proxy server: connected to 127.0.0.1:XXXXX successfully", "target server: received request Post / efgh",
   ])
 }
 
@@ -211,18 +216,49 @@ async test "proxy error" {
     try
       @http.get(
         "https://www.moonbitlang.com",
-        proxy=@http.Client("http://localhost:\{port}"),
+        proxy=Client("http://127.0.0.1:\{port}"),
       )
     catch {
       err =>
         inspect(
           err,
           content=(
-            #|ProxyError({code: 407, reason: "ProxyAuthenticationRequired", headers: {"content-length": "0"}})
+            #|ProxyError({code: 407, reason: "ProxyAuthenticationRequired", headers: {"Content-Length": "0"}})
           ),
         )
     } noraise {
       _ => raise Failure::Failure("expected error, but nothing happens")
     }
+  }
+}
+
+///|
+async test "proxy at an IPv6 address" {
+  @async.with_task_group() <| group => {
+    let proxy = @socket.TcpServer(@socket.Addr::parse("[::1]:0"))
+    let proxy_port = proxy.addr.port()
+    group.spawn_bg() <| () => {
+      defer proxy.close()
+      let (conn, _) = proxy.accept()
+      let conn = @http.ServerConnection::new(conn)
+      defer conn.close()
+      let request = conn.read_request()
+      debug_inspect(request.meth, content="Connect")
+      inspect(request.path, content="[::1]:8080")
+      conn..send_response(502, "BadGateway").end_response()
+    }
+    let result = try {
+      ignore(
+        @http.get(
+          "http://[::1]:8080/",
+          proxy=Client("http://[::1]:\{proxy_port}"),
+        ),
+      )
+      "connected"
+    } catch {
+      @http.ProxyError(response) => "proxy error \{response.code}"
+      err => raise err
+    }
+    inspect(result, content="proxy error 502")
   }
 }

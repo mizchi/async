@@ -1,0 +1,9 @@
+import {
+  "moonbitlang/core/string",
+  "moonbitlang/core/env",
+  "moonbitlang/async/stdio",
+}
+
+supported_targets = "-all+native"
+
+pkgtype(kind: "executable")

@@ -13,427 +13,108 @@
 // limitations under the License.
 
 ///|
-#cfg(not(platform="windows"))
-pub const IS_WINDOWS : Bool = false
+pub using @env_util {platform}
 
 ///|
-#cfg(platform="windows")
-pub const IS_WINDOWS : Bool = true
-
-///|
-pub(all) enum Platform {
-  Linux = 0
-  MacOS = 1
-  Windows = 2
-}
-
-///|
-extern "C" fn get_platform() -> Platform = "moonbitlang_async_get_platform"
-
-///|
-pub let platform : Platform = get_platform()
-
-///|
-#cfg(not(platform="windows"))
 priv struct EventLoop {
-  poll : Instance
+  bus : EventBus
   fds : Map[@fd_util.Fd, IoHandle]
-  pids : Map[Int, @coroutine.Coroutine]
+  extra : PlatformEventLoopExtra
+  /// a special file descriptor used to indicate job completion message from thread pool
   notify_recv : @fd_util.Fd
-  notify_send : @fd_util.Fd
-  max_worker_count : Int
-  mut job_id : Int
-  job_queue : @deque.Deque[QueuedJob]
+  max_worker_count : Int32
+  mut job_id : Int32
+  job_queue : Set[QueuedJob]
   idle_workers : @deque.Deque[Worker]
-  running_workers : Map[Int, Worker]
-  completed_jobs_buffer : FixedArray[Int]
-  jobs : Map[Int, @coroutine.Coroutine]
+  running_workers : Map[Int32, Worker]
+  jobs : Map[Int32, @coroutine.Coroutine]
   timers : @sorted_set.SortedSet[Timer]
   mut main : @coroutine.Coroutine?
-  mut killed_by_signal : Int?
-}
-
-///|
-#cfg(platform="windows")
-priv struct EventLoop {
-  poll : Instance
-  fds : Map[@fd_util.Fd, IoHandle]
-  max_worker_count : Int
-  mut job_id : Int
-  job_queue : @deque.Deque[QueuedJob]
-  idle_workers : @deque.Deque[Worker]
-  running_workers : Map[Int, Worker]
-  jobs : Map[Int, @coroutine.Coroutine]
-  timers : @sorted_set.SortedSet[Timer]
-  mut main : @coroutine.Coroutine?
-  mut killed_by_signal : Int?
+  mut killed_by_signal : Int32?
+  mut blocked_tasks : Int32
 }
 
 ///|
 priv struct QueuedJob {
-  job_id : Int
+  job_id : Int32
   job : Job
+  waiter : @coroutine.Coroutine
 }
 
 ///|
-let curr_loop : Ref[EventLoop?] = Ref(None)
-
-///|
-priv struct EventLoopHook {
-  init : (() -> Unit raise)?
-  exit : (() -> Unit raise)?
+impl Eq for QueuedJob with fn equal(x, y) {
+  x.job_id == y.job_id
 }
 
 ///|
-let hooks : Array[EventLoopHook] = []
-
-///|
-pub fn register_hook(
-  init? : () -> Unit raise,
-  exit? : () -> Unit raise,
-) -> Unit {
-  hooks.push({ init, exit })
+impl Hash for QueuedJob with fn hash_combine(job, hasher) {
+  Hash::hash_combine(job.job_id, hasher)
 }
 
 ///|
-#cfg(not(platform="windows"))
-fn EventLoop::new() -> EventLoop raise {
-  let poll = Instance::new()
-  let (notify_recv, notify_send) = @fd_util.pipe(
-    read_end_is_async=true,
-    write_end_is_async=false,
-    context="initialze runtime",
-  )
-  poll.register(notify_recv, prev_events=NoEvent, new_events=ReadEvent) catch {
-    err => {
-      @fd_util.close(notify_recv, kind=Pipe, context="initialize runtime")
-      @fd_util.close(notify_send, kind=Pipe, context="initialize runtime")
-      raise err
-    }
-  }
-  init_thread_pool_ffi(notify_send)
-  {
-    poll,
-    fds: {},
-    pids: {},
-    notify_recv,
-    notify_send,
-    max_worker_count: 1024,
-    job_id: 0,
-    job_queue: @deque.Deque([]),
-    idle_workers: @deque.Deque([]),
-    running_workers: {},
-    completed_jobs_buffer: FixedArray::make(1024, 0),
-    jobs: {},
-    timers: @sorted_set.SortedSet([]),
-    main: None,
-    killed_by_signal: None,
-  }
-}
+// An intermediate type compiled to `void*` on C backend.
+// Used to work around `-Wincompatible-pointer-types` from the C compiler.
+priv type CoreEventLoop
 
 ///|
-#cfg(platform="windows")
-fn EventLoop::new() -> EventLoop raise {
-  let poll = Instance::new()
-  init_thread_pool_ffi(poll.0)
-  if init_WSA_ffi() != 0 {
-    @os_error.check_errno("initialize WSA")
-  }
-  {
-    poll,
-    fds: {},
-    max_worker_count: 1024,
-    job_id: 0,
-    job_queue: @deque.Deque([]),
-    idle_workers: @deque.Deque([]),
-    running_workers: {},
-    jobs: {},
-    timers: @sorted_set.SortedSet([]),
-    main: None,
-    killed_by_signal: None,
-  }
-}
+#warnings("-alert_internal")
+fn CoreEventLoop::from_impl(
+  scheduler : @runtime_internal.CurrentEventLoop,
+) -> CoreEventLoop = "%identity"
 
 ///|
-#cfg(not(platform="windows"))
-fn EventLoop::destroy(evloop : EventLoop) -> Unit {
-  @fd_util.close(evloop.notify_recv, kind=Pipe, context="initialize runtime") catch {
-    _ => ()
-  }
-  @fd_util.close(evloop.notify_send, kind=Pipe, context="initialize runtime") catch {
-    _ => ()
-  }
-  evloop.poll.remove(evloop.notify_recv, events=ReadEvent) catch {
-    _ => ()
-  }
-  evloop.poll.destroy()
-  destroy_thread_pool()
-}
+fn from_core_loop(x : CoreEventLoop) -> Ref[EventLoop?] = "%identity"
 
 ///|
-#cfg(platform="windows")
-fn EventLoop::destroy(evloop : EventLoop) -> Unit {
-  evloop.poll.destroy()
-  destroy_thread_pool()
-  ignore(cleanup_WSA_ffi())
-}
-
-///|
-pub fn with_event_loop(f : async () -> Unit) -> Unit raise {
-  guard curr_loop.val is None
-  let evloop = EventLoop::new()
-  defer evloop.destroy()
-  curr_loop.val = Some(evloop)
-  defer {
-    curr_loop.val = None
-  }
-  for hook in hooks {
-    if hook.init is Some(init) {
-      init()
-    }
-  }
-  let signal_handler = setup_signal_handler()
-  let main = @coroutine.spawn(() => {
-    try f() catch {
-      err => {
-        evloop.terminate_signal_handler(signal_handler)
-        raise err
-      }
-    } noraise {
-      _ => evloop.terminate_signal_handler(signal_handler)
-    }
-  })
-  evloop.main = Some(main)
-  evloop.run_forever()
-  main.unwrap()
-}
-
-///|
-fn EventLoop::wait_for_event(self : EventLoop) -> Int raise {
-  let timeout = if @coroutine.has_immediately_ready_task() {
-    0
-  } else if self.timers.iter().head() is Some(timer) {
-    @cmp.maximum(0, (timer.expire_time - @time.ms_since_epoch()).to_int())
-  } else {
-    -1
-  }
-  let n = self.poll.wait(timeout~)
-  if n < 0 {
-    @os_error.check_errno("runtime internal: poll_wait")
-  }
-  let now = @time.ms_since_epoch()
-  for timer in self.timers {
-    if timer.expire_time <= now {
-      (timer.callback)()
-    } else {
-      break
-    }
-  }
-  n
-}
-
-///|
-fn EventLoop::handle_completed_job(self : Self, job_id : Int) -> Unit {
-  // The thread pool pipe may receive job completion event or signal events.
-  // Here we encode signal events by setting the most significant bit to one.
-  guard (job_id & (1 << 31)) == 0 else {
-    // signal
-    if self.main is Some(main) {
-      main.cancel()
-    }
-    self.killed_by_signal = Some(job_id ^ (1 << 31))
-  }
-  guard self.running_workers.get(job_id) is Some(worker)
-  self.running_workers.remove(job_id)
-  match self.job_queue.pop_front() {
-    None => {
-      worker.enter_idle()
-      self.idle_workers.push_back(worker)
-    }
-    Some(job) => {
-      self.running_workers[job.job_id] = worker
-      worker.wake(job.job_id, job.job)
-    }
-  }
-  if self.jobs.get(job_id) is Some(coro) {
-    coro.wake()
-  }
-}
-
-///|
-#cfg(not(platform="windows"))
-fn EventLoop::poll(self : Self) -> Unit raise {
-  let n = self.wait_for_event()
-  for i in 0..<n {
-    let event = get_event(i)
-    let events = event.events()
-    let fd = event.fd()
-    if (events & ProcessEvent) != 0 {
-      if self.pids.get(fd) is Some(coro) {
-        coro.wake()
-      }
-    } else if fd == self.notify_recv {
-      while true {
-        let bytes_transferred = fetch_completion_ffi(
-          self.notify_recv,
-          self.completed_jobs_buffer,
-        )
-        if bytes_transferred < 0 {
-          @os_error.check_errno("runtime internal: failed to get completed job")
-        }
-        let n = bytes_transferred / 4
-        for i in 0..<n {
-          self.handle_completed_job(self.completed_jobs_buffer[i])
-        }
-        if n < self.completed_jobs_buffer.length() {
-          break
-        }
-      }
-    } else if self.fds.get(fd) is Some(handle) {
-      if (events & ReadEvent) != 0 && handle.read is Some(coro) {
-        coro.wake()
-      }
-      if (events & WriteEvent) != 0 && handle.write is Some(coro) {
-        coro.wake()
-      }
-    }
-  }
-}
-
-///|
-#cfg(platform="windows")
-fn EventLoop::poll(self : Self) -> Unit raise {
-  let n = self.wait_for_event()
-  for i in 0..<n {
-    let event = get_event(i)
-    let fd = event.fd()
-    if @fd_util.fd_is_valid(fd) {
-      // completed IO operation on a file descriptor
-      guard self.fds.get(fd) is Some(_) else {  }
-      let result = event.io_result()
-      let job_id = result.job_id()
-      if self.jobs.get(job_id) is Some(coro) {
-        coro.wake()
-      }
-    } else {
-      // custom completion packet from thread pool.
-      // Here we use the `dwNumberOfBytesTransferred` field to store job ID
-      let job_id = event.bytes_transferred()
-      self.handle_completed_job(job_id)
-    }
-  }
-}
-
-///|
-pub let check_fd_leak : Ref[Bool] = Ref(
-  @env.get_env_var("MOONBIT_ASYNC_CHECK_FD_LEAK") is Some(_),
+// Here the cast is decomposed into two parts: core type -> void* -> our type.
+// This works around `-Wincompatible-pointer-types` from the C compiler.
+// This is hacky, but the whole runtime sharing mechanism is a big temporary hack,
+// so we choose to live with it here.
+#warnings("-alert_internal")
+let curr_loop : Ref[EventLoop?] = from_core_loop(
+  CoreEventLoop::from_impl(@runtime_internal.get_current_event_loop()),
 )
 
 ///|
-fn EventLoop::check_fd_leak(self : Self) -> Unit {
-  if check_fd_leak.val && !self.fds.is_empty() {
-    let leaked_handles = [
-      for handle in self.fds.values() => @debug.to_string(handle.kind)
-    ].join(", ")
-    abort("file descriptor leak detected: \{leaked_handles}")
-  }
+#cfg(target="native")
+pub fn set_external_event_loop(
+  extloop : &@external_loop_integration.ExternalEventLoop,
+) -> Unit {
+  @core_async.set_external_event_loop(extloop)
 }
 
 ///|
-#cfg(not(platform="windows"))
-fn EventLoop::cleanup(self : Self) -> Unit raise {
-  for hook in hooks {
-    if hook.exit is Some(exit) {
-      exit()
-    }
-  }
-  for fd, handle in self.fds {
-    if handle.read is Some(coro) {
-      coro.cancel()
-    }
-    if handle.write is Some(coro) {
-      coro.cancel()
-    }
-    if !(handle.events is NoEvent) {
-      // if `poll_register` fails, `handle.events` may be `NoEvent`,
-      // in this case we have never added it to the poller,
-      // so we must not remove it from the poller here
-      self.poll.remove(fd, events=handle.events)
-    }
-    @fd_util.close(
-      fd,
-      kind=handle.kind,
-      context="runtime internal: close leaking fd",
-    )
-  }
-  self.check_fd_leak()
-  self.fds.clear()
-  for _, coro in self.jobs {
-    coro.cancel()
-  }
-  for pid, coro in self.pids {
-    coro.cancel()
-    self.poll.remove_pid(pid)
-  }
-  self.pids.clear()
-  for worker in self.idle_workers {
-    worker.free()
-  }
+#warnings("-alert_internal")
+pub using @runtime_internal {
+  register_hook,
+  set_deadlock_handler,
+  with_event_loop,
 }
 
 ///|
-#cfg(platform="windows")
-fn EventLoop::cleanup(self : Self) -> Unit raise {
-  for hook in hooks {
-    if hook.exit is Some(exit) {
-      exit()
-    }
+async fn EventLoop::suspend(evloop : EventLoop) -> Unit noraise {
+  evloop.blocked_tasks += 1
+  defer {
+    evloop.blocked_tasks -= 1
   }
-  for fd, handle in self.fds {
-    @fd_util.close(
-      fd,
-      kind=handle.kind,
-      context="runtime internal: close leaking fd",
-    )
-  }
-  self.check_fd_leak()
-  self.fds.clear()
-  for _, coro in self.jobs {
-    coro.cancel()
-  }
-  self.jobs.clear()
-  for worker in self.idle_workers {
-    worker.free()
-  }
+  @coroutine.suspend()
 }
 
 ///|
-fn EventLoop::run_forever(self : Self) -> Unit raise {
-  try {
-    while !(@coroutine.no_more_work() && self.running_workers.is_empty()) {
-      self.poll() catch {
-        @os_error.OSError(_) as err if err.is_EINTR() => continue
-        err => raise err
-      }
-      @coroutine.reschedule()
-    }
-  } catch {
-    err => {
-      Ref::protect(check_fd_leak, false, () => self.cleanup())
-      // In case the event loop has encountered some fatal error,
-      // propagate the error to relevant coroutines.
-      while !@coroutine.no_more_work() {
-        @coroutine.reschedule()
-      }
-      raise err
-    }
-  } noraise {
-    _ => self.cleanup()
+async fn EventLoop::suspend_check_cancel(
+  evloop : EventLoop,
+) -> @coroutine.SuspendResult noraise + nocancel {
+  evloop.blocked_tasks += 1
+  defer {
+    evloop.blocked_tasks -= 1
   }
+  @coroutine.suspend_check_cancel()
 }
 
 ///|
-#warnings("-unused_constructor")
+pub using @core_async {now}
+
+///|
 priv enum CancellationStatus {
   NoWait
   NeedWait
@@ -441,67 +122,105 @@ priv enum CancellationStatus {
 }
 
 ///|
-async fn EventLoop::wait_for_job(
-  evloop : EventLoop,
-  job_id : Int,
-  cancel? : (Int) -> CancellationStatus raise,
-) -> Unit {
-  evloop.jobs[job_id] = @coroutine.current_coroutine()
-  defer evloop.jobs.remove(job_id)
-  match cancel {
-    None =>
-      @coroutine.protect_from_cancel(@coroutine.suspend, resume_on_cancel=true)
-    Some(cancel_func) =>
-      @coroutine.suspend() catch {
-        err =>
-          for ;; {
-            let status = cancel_func(job_id) catch {
-              err =>
-                @coroutine.protect_from_cancel() <| () => {
-                  @coroutine.suspend()
-                  raise err
-                }
-            }
-            match status {
-              NeedWait => {
-                @coroutine.protect_from_cancel(
-                  @coroutine.suspend,
-                  resume_on_cancel=true,
-                )
-                break
-              }
-              NoWait => raise err
-              RetryLater => {
-                @coroutine.protect_from_cancel(
-                  @coroutine.pause,
-                  resume_on_cancel=true,
-                )
-                if evloop.jobs.get(job_id) is None {
-                  break
-                }
-              }
-            }
-          }
-      }
+/// Generic function for performing cancellation on an IO operation.
+/// `cancel_func` performs the cancellation work under the hood.
+/// For Windows IOCP/thread pool operations, the OS/thread pool hold references to user objects.
+/// We must wait for the completion of the operation before dropping those user objects,
+/// even in case of cancellation.
+async fn wait_for_cancellation(
+  cancel_func : () -> CancellationStatus raise,
+) -> Unit nocancel {
+  guard! curr_loop.val is Some(evloop)
+  let status = {
+    errdefer @coroutine.protect_from_cancel(() => evloop.suspend())
+    cancel_func()
+  }
+  match status {
+    NeedWait =>
+      // The cancellation operation has succeeded,
+      // but the thread pool or OS may need some more time to finish all the cleanup.
+      // So wait for the completion of the cleanup process here.
+      @coroutine.protect_from_cancel(() => evloop.suspend())
+    NoWait =>
+      // The cancellation operation has succeeded,
+      // and the cancelled operation has already terminated.
+      // Return immediately here.
+      ()
+    RetryLater => {
+      // Due to some inherent race condition, the cancellaion attempt did not succeed.
+      // Retry again after a small timeout.
+      @coroutine.protect_from_cancel(() => sleep(10))
+      wait_for_cancellation(cancel_func)
+    }
   }
 }
 
 ///|
-extern "C" fn errno_is_cancelled(errno : Int) -> Bool = "moonbitlang_async_errno_is_cancelled"
+async fn EventLoop::wait_for_job(
+  evloop : EventLoop,
+  job_id : Int32,
+  cancellable~ : Bool,
+  context~ : String,
+) -> Unit {
+  evloop.jobs[job_id] = @coroutine.current_coroutine()
+  defer evloop.jobs.remove(job_id)
+  if cancellable {
+    match evloop.suspend_check_cancel() {
+      Continue => ()
+      Cancelled =>
+        // The cancellation error is swallowed here,
+        // because in case the operation completed before cancellation,
+        // we need to return the result normally to retain cancellation safety
+        // and avoid data loss.
+        // In case the cancellation succeeded,
+        // the underlying operation itself should report cancelled status properly
+        // via error code (`EINTR` or `ERROR_OPERATION_ABORTED`)
+        wait_for_cancellation(() => {
+          evloop.cancel_job_in_worker(job_id, context~)
+        })
+    }
+  } else {
+    @coroutine.protect_from_cancel(() => evloop.suspend())
+  }
+}
+
+///|
+#cfg(target="native")
+extern "C" fn errno_is_cancelled(errno : Int32) -> Bool = "moonbitlang_async_errno_is_cancelled"
+
+///|
+#cfg(target="wasm")
+#unsafe_skip_stub_check
+fn errno_is_cancelled(errno : Int32) -> Bool = "moonbitlang/async" "thread_pool/errno_is_cancelled"
 
 ///|
 async fn perform_job_in_worker(
   job : Job,
   context~ : String,
-  cancel? : (Int) -> CancellationStatus raise,
-) -> Int {
+  cancellable~ : Bool = false,
+) -> Int32 {
   @coroutine.check_cancellation()
-  guard curr_loop.val is Some(evloop)
+  guard! curr_loop.val is Some(evloop)
   let job_id = evloop.job_id
   evloop.job_id += 1
   match evloop.idle_workers.pop_front() {
-    None if evloop.running_workers.length() >= evloop.max_worker_count =>
-      evloop.job_queue.push_back({ job_id, job })
+    None if evloop.running_workers.length() >= evloop.max_worker_count => {
+      let waiter = @coroutine.current_coroutine()
+      let queued_job = { job_id, job, waiter, }
+      evloop.job_queue.insert(queued_job)
+      match @coroutine.suspend_check_cancel() {
+        Continue => ()
+        Cancelled if evloop.job_queue.contains(queued_job) => {
+          evloop.job_queue.remove(queued_job)
+          @coroutine.raise_cancellation_signal()
+        }
+        Cancelled =>
+          // If `queued_job` is already removed, the job must have been submitted already,
+          // within the same tick as the cancellation request.
+          // In this case, swallow the cancellation to avoid problems. 
+          ()
+      }
+    }
     None => {
       let worker = Worker::spawn(job_id, job)
       evloop.running_workers[job_id] = worker
@@ -511,14 +230,15 @@ async fn perform_job_in_worker(
       worker.wake(job_id, job)
     }
   }
-  evloop.wait_for_job(job_id, cancel?)
+  evloop.wait_for_job(job_id, cancellable~, context~)
   if job.err() is err && err > 0 {
-    if errno_is_cancelled(err) {
-      raise @coroutine.Cancelled
+    if @coroutine.is_being_cancelled() && errno_is_cancelled(err) {
+      @coroutine.raise_cancellation_signal()
     } else {
       raise @os_error.OSError(err, context~)
     }
   } else {
+    job.copy_output()
     job.ret()
   }
 }
@@ -526,7 +246,7 @@ async fn perform_job_in_worker(
 ///|
 fn EventLoop::cancel_job_in_worker(
   evloop : EventLoop,
-  job_id : Int,
+  job_id : Int32,
   context~ : String,
 ) -> CancellationStatus raise {
   if evloop.running_workers.get(job_id) is Some(worker) {
